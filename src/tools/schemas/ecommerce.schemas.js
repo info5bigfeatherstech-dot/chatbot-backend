@@ -1,0 +1,174 @@
+import { z } from 'zod';
+
+export const searchProductsSchema = z
+  .object({
+    query: z.string().trim().max(200).optional().default(''),
+    category: z.string().trim().max(100).optional(),
+    tags: z.string().trim().max(100).optional(),
+    onSale: z.boolean().optional(),
+    minPrice: z.coerce.number().min(0).optional(),
+    maxPrice: z.coerce.number().min(0).optional(),
+    minDiscount: z.coerce.number().min(0).max(100).optional(),
+    page: z.coerce.number().int().min(1).max(50).default(1),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.query) ||
+      Boolean(data.category) ||
+      Boolean(data.tags) ||
+      Boolean(data.onSale) ||
+      typeof data.minPrice === 'number' ||
+      typeof data.maxPrice === 'number' ||
+      typeof data.minDiscount === 'number',
+    {
+      message: 'Provide a search query, category, sale/tag filter, or price filter',
+      path: ['query'],
+    }
+  );
+
+export const getProductDetailsSchema = z.object({
+  productId: z.string().trim().min(1, 'productId is required').max(100),
+});
+
+export const checkProductStockSchema = z.object({
+  productId: z.string().trim().min(1, 'productId is required').max(100),
+});
+
+export const getMyOrdersSchema = z.object({
+  page: z.coerce.number().int().min(1).max(50).default(1),
+  limit: z.coerce.number().int().min(1).max(20).default(10),
+  status: z.string().trim().max(50).optional(),
+});
+
+export const getMyOrderDetailsSchema = z.object({
+  orderId: z.string().trim().min(1, 'orderId is required').max(100),
+});
+
+export const trackShipmentSchema = z.object({
+  orderId: z.string().trim().min(1, 'orderId is required').max(100),
+});
+
+export const getAvailableCouponsSchema = z.object({
+  category: z.string().trim().max(100).optional(),
+});
+
+export const getMyProfileSchema = z.object({});
+
+export const getMyAddressesSchema = z.object({});
+
+export const getDefaultAddressSchema = z.object({});
+
+export const getCategoriesSchema = z.object({});
+
+export const checkDeliveryAvailabilitySchema = z.object({
+  pincode: z
+    .string({ required_error: 'pincode is required' })
+    .trim()
+    .regex(/^\d{6}$/, 'Pincode must be a 6-digit Indian pincode'),
+});
+
+export const TOOL_JSON_SCHEMAS = {
+  getCategories: {
+    type: 'object',
+    properties: {},
+    required: [],
+  },
+  searchProducts: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description:
+          'Optional product keyword. Leave empty when searching generally for sale/discounted products or price ranges.',
+      },
+      category: {
+        type: 'string',
+        description:
+          'Optional category name, slug, or ID (resolved dynamically from the live ecommerce categories catalog).',
+      },
+      onSale: {
+        type: 'boolean',
+        description:
+          'Set true when the customer asks for sale products, discounted items, offers, or deals.',
+      },
+      tags: { type: 'string', description: 'Optional tag filter such as "on-sale" or "festive-offer"' },
+      minPrice: { type: 'number', description: 'Optional minimum price' },
+      maxPrice: { type: 'number', description: 'Optional maximum price' },
+      minDiscount: { type: 'number', description: 'Optional minimum discount percentage (0-100)' },
+      page: { type: 'integer', description: 'Page number (default 1)' },
+      limit: { type: 'integer', description: 'Items per page (default 20)' },
+    },
+    required: [],
+  },
+  getProductDetails: {
+    type: 'object',
+    properties: {
+      productId: { type: 'string', description: 'The unique product ID' },
+    },
+    required: ['productId'],
+  },
+  checkProductStock: {
+    type: 'object',
+    properties: {
+      productId: { type: 'string', description: 'The unique product ID' },
+    },
+    required: ['productId'],
+  },
+  getMyOrders: {
+    type: 'object',
+    properties: {
+      page: { type: 'integer', description: 'Page number (default 1)' },
+      limit: { type: 'integer', description: 'Orders per page (max 20)' },
+      status: { type: 'string', description: 'Optional order status filter' },
+    },
+    required: [],
+  },
+  getMyOrderDetails: {
+    type: 'object',
+    properties: {
+      orderId: { type: 'string', description: 'The unique order ID' },
+    },
+    required: ['orderId'],
+  },
+  trackShipment: {
+    type: 'object',
+    properties: {
+      orderId: { type: 'string', description: 'The unique order ID to track' },
+    },
+    required: ['orderId'],
+  },
+  getAvailableCoupons: {
+    type: 'object',
+    properties: {
+      category: { type: 'string', description: 'Optional category for coupon filtering' },
+    },
+    required: [],
+  },
+  getMyProfile: {
+    type: 'object',
+    properties: {},
+    required: [],
+  },
+  getMyAddresses: {
+    type: 'object',
+    properties: {},
+    required: [],
+  },
+  getDefaultAddress: {
+    type: 'object',
+    properties: {},
+    required: [],
+  },
+  checkDeliveryAvailability: {
+    type: 'object',
+    properties: {
+      pincode: {
+        type: 'string',
+        description:
+          'Six-digit Indian delivery pincode (e.g. "110045"). Must be a 6-digit string.',
+      },
+    },
+    required: ['pincode'],
+  },
+};
