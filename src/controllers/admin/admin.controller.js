@@ -1,4 +1,5 @@
 import * as adminService from '../../services/admin/admin.service.js';
+import * as systemPromptService from '../../services/systemPrompt.service.js';
 import { recordSystemLog } from '../../services/usage.service.js';
 
 export async function login(req, res) {
@@ -26,8 +27,8 @@ export async function me(req, res) {
   });
 }
 
-export async function dashboardStats(_req, res) {
-  const data = await adminService.getDashboardStats();
+export async function dashboardStats(req, res) {
+  const data = await adminService.getDashboardStats(req.query?.days);
   res.status(200).json({ success: true, data });
 }
 
@@ -58,6 +59,11 @@ export async function getCustomer(req, res) {
 
 export async function getTools(_req, res) {
   const data = await adminService.listTools();
+  res.status(200).json({ success: true, data });
+}
+
+export async function getToolExecutions(req, res) {
+  const data = await adminService.listToolExecutions(req.query);
   res.status(200).json({ success: true, data });
 }
 
@@ -118,5 +124,27 @@ export async function getSecuritySettings(_req, res) {
 
 export async function patchSecuritySettings(req, res) {
   const data = await adminService.updateSecuritySettings(req.body, req.admin.id);
+  res.status(200).json({ success: true, data });
+}
+
+export async function getSystemPrompt(req, res) {
+  const data = await systemPromptService.getSystemPromptState({
+    historyLimit: Number(req.query?.limit) || 20,
+  });
+  res.status(200).json({ success: true, data });
+}
+
+export async function putSystemPrompt(req, res) {
+  const data = await systemPromptService.updateSystemPrompt({
+    content: req.body.content,
+    admin: req.admin,
+  });
+  res.status(200).json({ success: true, data });
+}
+
+export async function resetSystemPrompt(req, res) {
+  const data = await systemPromptService.resetSystemPrompt({
+    admin: req.admin,
+  });
   res.status(200).json({ success: true, data });
 }

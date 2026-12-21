@@ -183,6 +183,17 @@ export async function getRecentHistory(conversationId, limit = env.CHAT_MAX_HIST
   const history = docs.reverse().map((doc) => ({
     role: doc.role,
     content: doc.content,
+    ...(Array.isArray(doc.products) && doc.products.length > 0
+      ? {
+          products: doc.products.slice(0, 5).map((p) => ({
+            id: p.id,
+            name: p.name,
+            price: p.price,
+            category: p.category,
+            slug: p.slug,
+          })),
+        }
+      : {}),
     createdAt: doc.createdAt,
   }));
 

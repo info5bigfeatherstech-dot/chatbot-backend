@@ -81,7 +81,13 @@ const envSchema = z
       .int()
       .min(10)
       .max(86400 * 7)
-      .default(1800),
+      .optional(),
+    CHAT_SESSION_TTL_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(10)
+      .max(86400 * 7)
+      .default(900),
     REDIS_SESSION_PREFIX: z.string().min(1).default("chatbot:session:"),
 
     // Cache
@@ -110,6 +116,10 @@ const envSchema = z
       .max(120000)
       .default(15000),
     ECOMMERCE_API_KEY: z.string().optional().default(""),
+    POLICY_SOURCE_PATH: z
+      .string()
+      .optional()
+      .default("../../New folder (2)/src/config/policies.js"),
 
     // Chat Settings
     CHAT_MAX_MESSAGE_LENGTH: z.coerce

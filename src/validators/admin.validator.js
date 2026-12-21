@@ -14,6 +14,7 @@ export const paginationQuerySchema = z.object({
   level: z.enum(['info', 'warn', 'error']).optional(),
   category: z.string().trim().max(100).optional(),
   provider: z.string().trim().max(50).optional(),
+  toolName: z.string().trim().max(100).optional(),
   startDate: z.string().datetime().optional(),
   endDate: z.string().datetime().optional(),
 });
@@ -43,12 +44,19 @@ export const updateSettingsSchema = z.object({
     .array(
       z.object({
         key: z.enum([
+          'chat.botName',
           'chat.welcomeMessage',
           'chat.fallbackMessage',
           'chat.maxHistoryMessages',
           'chat.streamEnabled',
+          'chat.sessionTimeoutSeconds',
+          'chat.defaultLanguage',
+          'chat.supportedLanguages',
+          'chat.hinglishRomanOnly',
+          'chat.maintenanceMode',
+          'chat.maintenanceMessage',
         ]),
-        value: z.union([z.string(), z.number(), z.boolean()]),
+        value: z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]),
         description: z.string().max(300).optional(),
       })
     )
@@ -60,4 +68,12 @@ export const updateSecuritySettingsSchema = z.object({
   rateLimitWindowMs: z.coerce.number().int().min(1000).max(3600000).optional(),
   requireCustomerAuthForOrders: z.boolean().optional(),
   maxMessageLength: z.coerce.number().int().min(50).max(20000).optional(),
+});
+
+export const updateSystemPromptSchema = z.object({
+  content: z
+    .string({ required_error: 'System prompt content is required' })
+    .trim()
+    .min(10, 'System prompt must be at least 10 characters')
+    .max(8000, 'System prompt cannot exceed 8000 characters'),
 });

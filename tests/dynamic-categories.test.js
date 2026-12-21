@@ -112,6 +112,49 @@ test('searchProducts resolves newly added categories dynamically without hardcod
   assert.equal(data.products[0].id, 'prod_pet_1');
 });
 
+test('searchProducts resolves a category named in query and filters by budget', async () => {
+  const recordedCalls = [];
+  const mockClient = {
+    async request({ url, params }) {
+      recordedCalls.push({ url, params });
+      if (url === '/categories/categories') {
+        return {
+          success: true,
+          categories: [
+            {
+              _id: 'cat_anklets',
+              name: 'Anklets & Toe Rings',
+              slug: 'anklets-category',
+              status: 'active',
+              children: [],
+            },
+          ],
+        };
+      }
+      if (url === '/products/category/anklets-category') {
+        return {
+          success: true,
+          products: [
+            { _id: 'anklet_valid', name: 'Silver Anklet', slug: 'silver-anklet', minPrice: 144, category: { name: 'Anklets & Toe Rings' } },
+            { _id: 'earring_wrong', name: 'Jhumka Earrings', slug: 'jhumka-earrings', minPrice: 99, category: { name: 'Earrings & Studs' } },
+            { _id: 'anklet_over_budget', name: 'Gold Anklet', slug: 'gold-anklet', minPrice: 199, category: { name: 'Anklets & Toe Rings' } },
+          ],
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  };
+
+  const service = new EcommerceService(mockClient);
+  const { data } = await service.searchProducts({
+    query: 'Anklets & Toe Rings',
+    maxPrice: 150,
+  });
+
+  assert.equal(recordedCalls.some((c) => c.url === '/products/category/anklets-category'), true);
+  assert.deepEqual(data.products.map((p) => p.id), ['anklet_valid']);
+});
+
 test('searchProducts distinguishes empty category from unknown category and API failure', async () => {
   const emptyCatClient = {
     async request({ url }) {

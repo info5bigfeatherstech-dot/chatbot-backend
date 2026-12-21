@@ -12,6 +12,7 @@ import {
   updateAIProviderSchema,
   updateSettingsSchema,
   updateSecuritySettingsSchema,
+  updateSystemPromptSchema,
 } from '../../validators/admin.validator.js';
 import * as adminController from '../../controllers/admin/admin.controller.js';
 
@@ -77,6 +78,12 @@ router.get(
   '/tools',
   requireAdminRole(...READ_ROLES),
   asyncHandler(adminController.getTools)
+);
+router.get(
+  '/tools/executions',
+  requireAdminRole(...READ_ROLES),
+  validateRequest({ query: paginationQuerySchema }),
+  asyncHandler(adminController.getToolExecutions)
 );
 router.patch(
   '/tools/:id',
@@ -154,6 +161,24 @@ router.patch(
   requireAdminRole(ADMIN_ROLES.SUPER_ADMIN),
   validateRequest({ body: updateSecuritySettingsSchema }),
   asyncHandler(adminController.patchSecuritySettings)
+);
+
+// System Prompt Management
+router.get(
+  '/system-prompt',
+  requireAdminRole(...READ_ROLES),
+  asyncHandler(adminController.getSystemPrompt)
+);
+router.put(
+  '/system-prompt',
+  requireAdminRole(...WRITE_ROLES),
+  validateRequest({ body: updateSystemPromptSchema }),
+  asyncHandler(adminController.putSystemPrompt)
+);
+router.post(
+  '/system-prompt/reset',
+  requireAdminRole(...WRITE_ROLES),
+  asyncHandler(adminController.resetSystemPrompt)
 );
 
 export default router;

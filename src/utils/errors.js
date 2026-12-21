@@ -40,6 +40,12 @@ export class ConflictError extends AppError {
   }
 }
 
+export class SessionExpiredError extends AppError {
+  constructor(message = 'Chat session expired due to inactivity') {
+    super(message, 410, 'SESSION_EXPIRED', { expired: true });
+  }
+}
+
 export class RateLimitError extends AppError {
   constructor(message = 'Too many requests, please try again later', details = null) {
     super(message, 429, 'RATE_LIMIT_EXCEEDED', details);

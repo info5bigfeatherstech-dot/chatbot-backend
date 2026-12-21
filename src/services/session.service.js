@@ -4,7 +4,7 @@ import { getRedisClient, deleteCache, setCache } from '../config/redis.js';
 import { env } from '../config/env.js';
 import { CACHE_PREFIX, CONVERSATION_STATUS } from '../constants/index.js';
 import { verifyConversationOwnership, initializeConversation } from './conversation.service.js';
-import { ForbiddenError } from '../utils/errors.js';
+import { ForbiddenError, SessionExpiredError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
 
 export function getRetentionCutoffDate(now = new Date()) {
@@ -110,7 +110,7 @@ export async function createOrRefreshSession(
 
   const key = buildRedisSessionKey(ownerKey);
   try {
-    await client.set(key, JSON.stringify(payload), 'EX', env.REDIS_SESSION_TTL_SECONDS);
+    await client.set(key, JSON.stringify(payload), 'EX', env.CHAT_SESSION_TTL_SECONDS);
     return payload;
   } catch (err) {
     logger.warn({ key, err: err.message }, 'Failed to persist Redis session; continuing without Redis');
@@ -145,7 +145,7 @@ export async function touchSession(
         lastActivityAt: new Date().toISOString(),
         status: 'active',
       };
-      await client.set(key, JSON.stringify(updated), 'EX', env.REDIS_SESSION_TTL_SECONDS);
+      await client.set(key, JSON.stringify(updated), 'EX', env.CHAT_SESSION_TTL_SECONDS);
       return { refreshed: true, session: updated };
     }
 
@@ -180,8 +180,9 @@ export async function touchSession(
 
 /**
  * Close active chatbot widget session (e.g. customer clicked X).
- * Deletes temporary Redis session and context cache keys ONLY.
- * Never deletes MongoDB conversation or message records.
+ * Archives the conversation so it cannot be restored, and deletes temporary
+ * Redis session/context cache keys. MongoDB conversation/message records are
+ * preserved for retention/archive purposes.
  */
 export async function closeSession(
   { authContext = {}, conversationId = null, sessionId = null } = {},
@@ -194,6 +195,7 @@ export async function closeSession(
 
   const ownerKey = resolveSessionOwnerKey(effectiveAuth, sessionId);
   let targetConversationId = null;
+  let archivedConversation = false;
 
   if (conversationId) {
     const conversation = await Conversation.findOne({ conversationId }).lean();
@@ -219,6 +221,14 @@ export async function closeSession(
     } catch {
       // Ignore parse/read error during cleanup
     }
+  }
+
+  if (targetConversationId) {
+    await Conversation.updateOne(
+      { conversationId: targetConversationId },
+      { $set: { status: CONVERSATION_STATUS.ARCHIVED } }
+    );
+    archivedConversation = true;
   }
 
   if (client && ownerKey) {
@@ -250,11 +260,59 @@ export async function closeSession(
 
   return {
     closed: true,
+    requiresLanguage: true,
     conversationId: targetConversationId,
     deletedSession,
     deletedContext,
+    archivedConversation,
     mongoPreserved: true,
   };
+}
+
+export function buildExpiredSessionKey(ownerKey, conversationId) {
+  return `${env.REDIS_SESSION_PREFIX}expired:${ownerKey}:${conversationId}`;
+}
+
+/**
+ * Require a live Redis-backed active session for the supplied conversation.
+ * Redis outages degrade to the existing no-Redis session behavior; missing keys
+ * for a supplied conversation are treated as inactivity-expired sessions.
+ */
+export async function requireActiveSession(
+  { authContext = {}, sessionId = null, conversationId = null } = {},
+  clientOverride = null
+) {
+  if (!conversationId) return { active: false, reason: 'missing_conversation_id' };
+
+  const client = getUsableRedisClient(clientOverride);
+  if (!client) return { active: true, degraded: true };
+
+  const effectiveAuth = {
+    externalCustomerId: authContext?.externalCustomerId || null,
+    sessionId: authContext?.sessionId || sessionId || null,
+  };
+  const ownerKey = resolveSessionOwnerKey(effectiveAuth, sessionId);
+  if (!ownerKey) return { active: false, reason: 'missing_owner' };
+
+  const active = await getActiveSession(
+    { authContext: effectiveAuth, sessionId: effectiveAuth.sessionId },
+    client
+  );
+  if (active?.conversationId === conversationId) {
+    return { active: true, session: active };
+  }
+
+  try {
+    await client.set(
+      buildExpiredSessionKey(ownerKey, conversationId),
+      JSON.stringify({ conversationId, status: 'expired', expiredAt: new Date().toISOString() }),
+      'EX',
+      env.CHAT_SESSION_TTL_SECONDS
+    );
+  } catch (err) {
+    logger.warn({ err: err.message, conversationId }, 'Failed to mark chat session expired');
+  }
+  throw new SessionExpiredError();
 }
 
 /**

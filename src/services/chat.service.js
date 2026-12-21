@@ -13,24 +13,137 @@ import { ConcurrencyLimiter } from '../utils/concurrency.js';
 import { env } from '../config/env.js';
 import { SSE_EVENTS, SUPPORTED_LANGUAGES } from '../constants/index.js';
 import { getLocalizedErrorMessage } from '../utils/i18n.js';
+import { DEFAULT_SYSTEM_PROMPT } from '../config/defaultSystemPrompt.js';
+import { getActiveSystemPromptText } from './systemPrompt.service.js';
 import { logger } from '../utils/logger.js';
-
-const DEFAULT_SYSTEM_PROMPT = [
-  'You are a helpful, concise ecommerce customer support and shopping assistant.',
-  'Use the provided tools only when the customer asks for specific ecommerce data such as products, stock availability, orders, shipment tracking, delivery pincode serviceability, or coupons.',
-  'Whenever the customer asks to find, show, suggest, or buy products (in English or Hinglish, e.g., "dikha", "dikhao", "batao", "chahiye", "under 599", "best earrings"), you MUST call searchProducts immediately. NEVER recommend, name, or describe any product without calling searchProducts first.',
-  'When the customer asks for products in a category or asks what categories exist, use getCategories to discover live catalog categories or pass the category name/slug to searchProducts (which resolves it dynamically against the live catalog).',
-  'If searchProducts reports no matching products or an empty category, never invent products—tell the customer clearly and suggest checking available categories (using getCategories if needed).',
-  'Do not call any tools for ordinary greetings or general conversation.',
-  'Never invent product details, prices, stock quantities, order statuses, or delivery estimates. Never confirm delivery availability at a pincode without calling checkDeliveryAvailability. If data is unavailable or a tool fails, state that clearly.',
-  'When searchProducts or getProductDetails returns products, write ONLY a brief 1-2 sentence introduction (the UI renders visual product cards with View Product links automatically). Do NOT list product names, prices, or URLs in plain text.',
-  'When returning saved addresses, format them cleanly with bullet points (- Name, - Address, - City, - State, - Pincode, - Phone) using only fields returned by the tool, and label multiple addresses (e.g., Home, Work). Only share the personal details needed to answer the question.',
-  'Never ask for or rely on customer IDs from user text; customer identity is handled securely by the server.',
-].join(' ');
 
 const MAX_TOOL_ROUNDS = env.MAX_TOOL_ITERATIONS;
 const SMALL_TALK_REGEX =
   /^(hi+|hello+|hey+|namaste|hola|good\s*(morning|afternoon|evening|night)|thanks?|thank\s*you|ok|okay|bye|goodbye)[\s!?.]*$/i;
+const NON_PRODUCT_INTENT_REGEX =
+  /\b(my\s+orders?|order\s+status|order\s+details|track\s+(my\s+)?(order|shipment)|shipment|parcel|courier|my\s+address|saved\s+address|default\s+address|my\s+profile|my\s+phone|my\s+email|return\s+policy|refund\s+policy|payment\s+method)\b/i;
+const PRODUCT_DISCOVERY_REGEX =
+  /\b(product|products|item|items|show|find|search|suggest|recommend|buy|looking\s+for|need\s+something|do\s+you\s+have|available|cheap|cheapest|cheaper|budget|under|below|less\s+than|price|discount|sale|offer|deal|best[\s-]?sell|trending|popular|category|categories|similar|more\s+like|gift|dikha|dikhao|batao|chahiye|sasta|andar)\b/i;
+const ORDINAL_PRODUCT_REF_REGEX =
+  /\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th)\s+(product|item|one)\b/i;
+const PINCODE_ONLY_REGEX = /^\D*\b\d{6}\b\D*$/;
+
+function getLatestShownProducts(history = []) {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (item?.role === 'assistant' && Array.isArray(item.products) && item.products.length > 0) {
+      return item.products;
+    }
+  }
+  return [];
+}
+
+function isUnrelatedQuery(message = '') {
+  const trimmed = message.trim();
+  return (
+    SMALL_TALK_REGEX.test(trimmed) ||
+    NON_PRODUCT_INTENT_REGEX.test(trimmed) ||
+    PINCODE_ONLY_REGEX.test(trimmed)
+  );
+}
+
+function requiresMandatoryProductSearch(message = '', history = []) {
+  if (isUnrelatedQuery(message)) return false;
+  const trimmed = message.trim();
+  const recentProducts = getLatestShownProducts(history);
+  // Allow ordinal follow-ups ("tell me about the second product") to use getProductDetails or previous context
+  if (
+    ORDINAL_PRODUCT_REF_REGEX.test(trimmed) &&
+    recentProducts.length > 0 &&
+    !/\b(cheaper|similar|more\s+like|other)\b/i.test(trimmed)
+  ) {
+    return false;
+  }
+  return PRODUCT_DISCOVERY_REGEX.test(trimmed);
+}
+
+function getDominantRecentCategory(history = []) {
+  const recentProducts = getLatestShownProducts(history);
+  const counts = new Map();
+  for (const product of recentProducts) {
+    const category = String(product?.category || '').trim();
+    if (category) counts.set(category, (counts.get(category) || 0) + 1);
+  }
+
+  let dominantCategory = null;
+  let dominantCount = 0;
+  for (const [category, count] of counts.entries()) {
+    if (count > dominantCount) {
+      dominantCategory = category;
+      dominantCount = count;
+    }
+  }
+  return dominantCategory;
+}
+
+function applySearchContext(message = '', rawArguments = {}, history = []) {
+  const args = { ...(rawArguments || {}) };
+  if (
+    /\b(cheaper|cheapest|lowest\s+price|sasta)\b/i.test(message) &&
+    !String(args.category || '').trim()
+  ) {
+    const recentCategory = getDominantRecentCategory(history);
+    if (recentCategory) args.category = recentCategory;
+  }
+  return args;
+}
+
+function buildFallbackSearchArgs(message = '', history = []) {
+  const text = message.trim();
+  const args = { limit: 10 };
+
+  const budgetMatch = text.match(/(?:under|below|less\s+than|max|within|andar)\s*(?:rs\.?|inr|₹)?\s*(\d+)/i)
+    || text.match(/(?:rs\.?|inr|₹)\s*(\d+)\s*(?:ke\s+andar|or\s+less|below|under)/i);
+  if (budgetMatch) {
+    args.maxPrice = Number(budgetMatch[1]);
+  }
+
+  if (/\b(sale|discount|discounted|offer|offers|deal|deals)\b/i.test(text)) {
+    args.onSale = true;
+  }
+  if (/\b(cheaper|cheapest|lowest\s+price|sasta)\b/i.test(text)) {
+    args.sort = 'price-asc';
+  } else if (/\b(best[\s-]?sell|bestselling|trending|popular)\b/i.test(text)) {
+    args.sort = 'bestsellers';
+  }
+
+  // Extract meaningful search terms without hardcoding any category or product names
+  const stopWords = new Set([
+    'show', 'me', 'some', 'find', 'search', 'for', 'suggest', 'recommend', 'a', 'an', 'the',
+    'do', 'you', 'have', 'any', 'is', 'there', 'are', 'what', 'which', 'best', 'good',
+    'useful', 'something', 'product', 'products', 'item', 'items', 'under', 'below',
+    'less', 'than', 'within', 'budget', 'price', 'rs', 'inr', 'cheaper', 'cheapest',
+    'ones', 'one', 'please', 'tell', 'about', 'sale', 'discounted', 'bestselling',
+    'bestseller', 'bestsellers', 'trending', 'popular', 'my', 'ke', 'andar', 'koi',
+    'bdiya', 'si', 'dikha', 'dikhao', 'batao', 'chahiye', 'need', 'looking', 'similar',
+  ]);
+
+  const cleanedTokens = text
+    .replace(/₹|\d+/g, ' ')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 3 && !stopWords.has(w));
+
+  if (cleanedTokens.length > 0 && !args.onSale && args.sort !== 'bestsellers') {
+    args.query = cleanedTokens.slice(0, 3).join(' ');
+  } else if (/\bcheaper\b/i.test(text) && !args.query) {
+    const prev = getLatestShownProducts(history);
+    if (prev[0]?.price && typeof args.maxPrice !== 'number') {
+      args.maxPrice = Math.max(1, Math.round(prev[0].price));
+    }
+  }
+
+  if (!args.query && !args.onSale && !args.sort && typeof args.maxPrice !== 'number') {
+    args.query = text.slice(0, 100);
+  }
+
+  return applySearchContext(text, args, history);
+}
 
 function collectProductsFromToolResult(toolName, result, productMap) {
   if (!result?.ok || !result.data) return;
@@ -42,6 +155,19 @@ function collectProductsFromToolResult(toolName, result, productMap) {
   } else if (toolName === 'getProductDetails' && result.data.id) {
     const key = result.data.id || result.data.slug || result.data.name;
     if (key && !productMap.has(key)) productMap.set(key, result.data);
+  }
+}
+
+function collectOrdersFromToolResult(toolName, result, orderMap) {
+  if (!result?.ok || !result.data) return;
+  if (toolName === 'getMyOrders' && Array.isArray(result.data.orders)) {
+    for (const o of result.data.orders) {
+      const key = o.orderId || o.orderNumber;
+      if (key && !orderMap.has(key)) orderMap.set(key, o);
+    }
+  } else if (toolName === 'getMyOrderDetails' && (result.data.orderId || result.data.orderNumber)) {
+    const key = result.data.orderId || result.data.orderNumber;
+    if (key && !orderMap.has(key)) orderMap.set(key, result.data);
   }
 }
 
@@ -76,12 +202,12 @@ export class ChatService {
   async _getRuntimeConfig() {
     let providerName = env.AI_PROVIDER;
     let modelOverride = null;
-    let systemPrompt = DEFAULT_SYSTEM_PROMPT;
+    let systemPrompt = await getActiveSystemPromptText();
     let temperature = 0.4;
 
     try {
       const settings = await ChatbotSetting.find({
-        key: { $in: ['ai.provider', 'ai.model', 'ai.systemPrompt', 'ai.temperature'] },
+        key: { $in: ['ai.provider', 'ai.model', 'ai.temperature'] },
       }).lean();
 
       for (const s of settings) {
@@ -89,8 +215,6 @@ export class ChatService {
           providerName = s.value;
         } else if (s.key === 'ai.model' && typeof s.value === 'string' && s.value.trim()) {
           modelOverride = s.value.trim();
-        } else if (s.key === 'ai.systemPrompt' && typeof s.value === 'string' && s.value.trim()) {
-          systemPrompt = s.value.trim();
         } else if (s.key === 'ai.temperature' && typeof s.value === 'number') {
           temperature = s.value;
         }
@@ -100,7 +224,7 @@ export class ChatService {
     }
 
     const provider = this.providerFactory(providerName, modelOverride);
-    return { provider, systemPrompt, temperature };
+    return { provider, systemPrompt: systemPrompt || DEFAULT_SYSTEM_PROMPT, temperature };
   }
 
   _buildMessages(systemPrompt, history, userMessage, language = SUPPORTED_LANGUAGES.EN) {
@@ -110,9 +234,23 @@ export class ChatService {
         : 'LANGUAGE RULE: Respond strictly in clear, natural English.';
 
     const msgs = [{ role: 'system', content: `${systemPrompt}\n\n${languageDirective}` }];
+    const includeProductContext = !isUnrelatedQuery(userMessage);
+    const latestProducts = includeProductContext ? getLatestShownProducts(history) : [];
+
     for (const item of history) {
       msgs.push({ role: item.role, content: item.content });
     }
+
+    if (latestProducts.length > 0) {
+      const summary = latestProducts
+        .map((p, idx) => `${idx + 1}. ${p.name} (id: ${p.id}, price: ₹${p.price ?? 'N/A'})`)
+        .join('; ');
+      msgs.push({
+        role: 'system',
+        content: `Recently shown products in this conversation (use getProductDetails with the exact id if customer asks about one of them): ${summary}`,
+      });
+    }
+
     msgs.push({ role: 'user', content: userMessage });
     return msgs;
   }
@@ -161,9 +299,11 @@ export class ChatService {
       let toolCallsCount = 0;
       let finalContent = '';
       const streamProducts = new Map();
+      const streamOrders = new Map();
       let usedModel = provider.defaultModel;
       const turnToolCache = new Map();
       const collectedProducts = new Map();
+      const collectedOrders = new Map();
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
         const roundTools = round < MAX_TOOL_ROUNDS ? tools : undefined;
@@ -220,6 +360,48 @@ export class ChatService {
         totalUsage.totalTokens += aiResponse.usage?.totalTokens || 0;
 
         if (!hasToolCalls) {
+          if (
+            round === 0 &&
+            toolCallsCount === 0 &&
+            requiresMandatoryProductSearch(message, history)
+          ) {
+            const derivedArgs = buildFallbackSearchArgs(message, history);
+            const syntheticId = `call_mandatory_${crypto.randomUUID()}`;
+            logger.info(
+              {
+                requestId,
+                operation: 'mandatory_product_search_enforced',
+                arguments: derivedArgs,
+              },
+              'Enforcing mandatory live searchProducts call'
+            );
+
+            toolCallsCount += 1;
+            const forcedResult = await this.executor.execute({
+              toolName: 'searchProducts',
+              rawArguments: derivedArgs,
+              authContext,
+              conversationId: conversation.conversationId,
+              requestId,
+              language: activeLanguage,
+              signal,
+            });
+            collectProductsFromToolResult('searchProducts', forcedResult, collectedProducts);
+
+            workingMessages.push({
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: syntheticId, name: 'searchProducts', arguments: derivedArgs }],
+            });
+            workingMessages.push({
+              role: 'tool',
+              toolCallId: syntheticId,
+              name: 'searchProducts',
+              content: JSON.stringify(sanitizeToolResultForAI(forcedResult)),
+            });
+            continue;
+          }
+
           finalContent = aiResponse.content || '';
           break;
         }
@@ -244,12 +426,17 @@ export class ChatService {
         // Execute each requested tool via the validated registry/executor (memoized per turn)
         for (const tc of aiResponse.toolCalls) {
           toolCallsCount += 1;
-          const cacheKey = `${tc.name}:${JSON.stringify(tc.arguments || {})}`;
+          const effectiveArguments =
+            tc.name === 'searchProducts'
+              ? applySearchContext(message, tc.arguments, history)
+              : tc.arguments;
+          tc.arguments = effectiveArguments;
+          const cacheKey = `${tc.name}:${JSON.stringify(effectiveArguments || {})}`;
           let result = turnToolCache.get(cacheKey);
           if (!result) {
             result = await this.executor.execute({
               toolName: tc.name,
-              rawArguments: tc.arguments,
+              rawArguments: effectiveArguments,
               authContext,
               conversationId: conversation.conversationId,
               requestId,
@@ -260,6 +447,7 @@ export class ChatService {
           }
 
           collectProductsFromToolResult(tc.name, result, collectedProducts);
+          collectOrdersFromToolResult(tc.name, result, collectedOrders);
 
           logger.info(
             {
@@ -290,6 +478,7 @@ export class ChatService {
       const latencyMs = Date.now() - startTime;
       const dbStart = Date.now();
       const products = Array.from(collectedProducts.values());
+      const orders = Array.from(collectedOrders.values());
 
       await persistConversationTurn({
         conversationId: conversation.conversationId,
@@ -297,6 +486,7 @@ export class ChatService {
         userContent: message,
         assistantContent: finalContent,
         products,
+        orders,
         provider: provider.name,
         model: usedModel,
         latencyMs,
@@ -344,6 +534,7 @@ export class ChatService {
           content: finalContent,
         },
         products,
+        orders,
         provider: provider.name,
         model: usedModel,
         usage: totalUsage,
@@ -404,6 +595,7 @@ export class ChatService {
       let toolCallsCount = 0;
       let finalContent = '';
       const streamProducts = new Map();
+      const streamOrders = new Map();
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
         if (signal?.aborted) break;
@@ -476,6 +668,58 @@ export class ChatService {
         if (signal?.aborted) break;
 
         if (roundToolCalls.length === 0) {
+          if (
+            round === 0 &&
+            toolCallsCount === 0 &&
+            requiresMandatoryProductSearch(message, history)
+          ) {
+            const derivedArgs = buildFallbackSearchArgs(message, history);
+            const syntheticId = `call_mandatory_${crypto.randomUUID()}`;
+            toolCallsCount += 1;
+
+            onEvent(SSE_EVENTS.TOOL_STATUS, {
+              callId: syntheticId,
+              toolName: 'searchProducts',
+              status: 'executing',
+            });
+
+            const forcedResult = await this.executor.execute({
+              toolName: 'searchProducts',
+              rawArguments: derivedArgs,
+              authContext,
+              conversationId: activeConversationId,
+              requestId,
+              language: activeLanguage,
+              signal,
+            });
+            collectProductsFromToolResult('searchProducts', forcedResult, streamProducts);
+
+            onEvent(SSE_EVENTS.TOOL_STATUS, {
+              callId: syntheticId,
+              toolName: 'searchProducts',
+              status: forcedResult.ok ? 'completed' : 'failed',
+            });
+
+            if (streamProducts.size > 0 && !signal?.aborted) {
+              onEvent(SSE_EVENTS.PRODUCTS, {
+                products: Array.from(streamProducts.values()),
+              });
+            }
+
+            workingMessages.push({
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: syntheticId, name: 'searchProducts', arguments: derivedArgs }],
+            });
+            workingMessages.push({
+              role: 'tool',
+              toolCallId: syntheticId,
+              name: 'searchProducts',
+              content: JSON.stringify(sanitizeToolResultForAI(forcedResult)),
+            });
+            continue;
+          }
+
           finalContent = roundContent;
           break;
         }
@@ -489,6 +733,11 @@ export class ChatService {
         for (const tc of roundToolCalls) {
           if (signal?.aborted) break;
           toolCallsCount += 1;
+          const effectiveArguments =
+            tc.name === 'searchProducts'
+              ? applySearchContext(message, tc.arguments, history)
+              : tc.arguments;
+          tc.arguments = effectiveArguments;
 
           onEvent(SSE_EVENTS.TOOL_STATUS, {
             callId: tc.id,
@@ -498,7 +747,7 @@ export class ChatService {
 
           const result = await this.executor.execute({
             toolName: tc.name,
-            rawArguments: tc.arguments,
+            rawArguments: effectiveArguments,
             authContext,
             conversationId: activeConversationId,
             requestId,
@@ -507,6 +756,7 @@ export class ChatService {
           });
 
           collectProductsFromToolResult(tc.name, result, streamProducts);
+          collectOrdersFromToolResult(tc.name, result, streamOrders);
 
           onEvent(SSE_EVENTS.TOOL_STATUS, {
             callId: tc.id,
@@ -548,6 +798,7 @@ export class ChatService {
       }
 
       const products = Array.from(streamProducts.values());
+      const orders = Array.from(streamOrders.values());
 
       await persistConversationTurn({
         conversationId: activeConversationId,
@@ -588,6 +839,7 @@ export class ChatService {
         provider: activeProviderName,
         model: activeModel,
         products,
+        orders,
         usage: totalUsage,
         toolCallsCount,
         latencyMs,

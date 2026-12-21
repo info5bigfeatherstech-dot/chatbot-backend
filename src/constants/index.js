@@ -40,12 +40,14 @@ export const TOOL_NAMES = Object.freeze({
   GET_MY_ADDRESSES: 'getMyAddresses',
   GET_DEFAULT_ADDRESS: 'getDefaultAddress',
   CHECK_DELIVERY_AVAILABILITY: 'checkDeliveryAvailability',
+  GET_STORE_POLICY: 'getStorePolicy',
 });
 
 export const CACHE_PREFIX = Object.freeze({
   PRODUCT_SEARCH: 'chatbot:product:search:v5:',
   PRODUCT_DETAILS: 'chatbot:product:details:',
   CATEGORIES: 'chatbot:categories:v1:',
+  SYSTEM_PROMPT: 'chatbot:system-prompt:',
   CONVERSATION_CONTEXT: 'chatbot:conv:ctx:',
   RATE_LIMIT: 'chatbot:ratelimit:',
 });

@@ -12,12 +12,22 @@ import {
   getMyAddressesSchema,
   getDefaultAddressSchema,
   getCategoriesSchema,
+  getStorePolicySchema,
   checkDeliveryAvailabilitySchema,
   TOOL_JSON_SCHEMAS,
 } from './schemas/ecommerce.schemas.js';
 
 export function createDefaultTools(service = ecommerceService) {
   return [
+    {
+      name: TOOL_NAMES.GET_STORE_POLICY,
+      description:
+        'Retrieve current policy or customer-support content published on the ecommerce website. Use for return, refund, cancellation, exchange, shipping/delivery, privacy, terms, contact, or FAQ questions.',
+      requiresAuth: false,
+      schema: getStorePolicySchema,
+      parameters: TOOL_JSON_SCHEMAS.getStorePolicy,
+      execute: (args, _authContext, options) => service.getStorePolicy(args, options),
+    },
     {
       name: TOOL_NAMES.GET_CATEGORIES,
       description:

@@ -15,6 +15,7 @@ import {
   createOrRefreshSession,
   getActiveSession,
   openOrRestoreSession,
+  requireActiveSession,
   touchSession,
 } from '../src/services/session.service.js';
 import { CACHE_PREFIX } from '../src/constants/index.js';
@@ -118,6 +119,7 @@ test('Redis session create, refresh (touch), close, and MongoDB preservation', a
       expiresAt: new Date(Date.now() + 86400000),
     }),
   }));
+  t.mock.method(Conversation, 'updateOne', async () => ({ acknowledged: true, modifiedCount: 1 }));
 
   const created = await createOrRefreshSession(
     {
@@ -131,7 +133,7 @@ test('Redis session create, refresh (touch), close, and MongoDB preservation', a
   const sessionKey = buildRedisSessionKey('cust:cust_101');
   assert.equal(created.conversationId, 'conv_101');
   assert.equal(mockRedis.store.has(sessionKey), true);
-  assert.equal(mockRedis.ttls.get(sessionKey), env.REDIS_SESSION_TTL_SECONDS);
+  assert.equal(mockRedis.ttls.get(sessionKey), env.CHAT_SESSION_TTL_SECONDS);
 
   // Also seed context cache key to verify closeSession cleans both
   const ctxKey = `${CACHE_PREFIX.CONVERSATION_CONTEXT}conv_101`;
@@ -146,6 +148,7 @@ test('Redis session create, refresh (touch), close, and MongoDB preservation', a
   assert.equal(closed.closed, true);
   assert.equal(closed.deletedSession, true);
   assert.equal(closed.deletedContext, true);
+  assert.equal(closed.archivedConversation, true);
   assert.equal(closed.mongoPreserved, true);
   assert.equal(mockRedis.store.has(sessionKey), false);
   assert.equal(mockRedis.store.has(ctxKey), false);
@@ -172,6 +175,22 @@ test('closeSession prevents one customer from closing another customer session',
         mockRedis
       ),
     (err) => err instanceof ForbiddenError
+  );
+});
+
+test('requireActiveSession rejects missing Redis sessions as expired', async () => {
+  const mockRedis = createMockRedisWithTtl();
+  await assert.rejects(
+    () =>
+      requireActiveSession(
+        {
+          authContext: { sessionId: 'guest_expired' },
+          sessionId: 'guest_expired',
+          conversationId: 'conv_expired',
+        },
+        mockRedis
+      ),
+    (err) => err.code === 'SESSION_EXPIRED'
   );
 });
 

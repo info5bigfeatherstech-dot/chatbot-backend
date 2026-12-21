@@ -71,8 +71,10 @@ export async function loginAdmin({ email, password }) {
   };
 }
 
-export async function getDashboardStats() {
+export async function getDashboardStats(rangeDays = 7) {
+  const days = Math.min(Math.max(Number(rangeDays) || 7, 1), 90);
   const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const sinceRange = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
   const [
     totalConversations,
@@ -80,14 +82,21 @@ export async function getDashboardStats() {
     totalMessages,
     totalCustomers,
     totalToolExecutions,
+    successfulToolExecutions,
+    failedToolExecutions,
     usageAgg,
     recent24hConversations,
+    aiProviderCfg,
+    dailyConvs,
+    dailyUsage,
   ] = await Promise.all([
     Conversation.countDocuments(),
     Conversation.countDocuments({ status: "active" }),
     Message.countDocuments(),
     ChatbotCustomer.countDocuments(),
     ToolExecution.countDocuments(),
+    ToolExecution.countDocuments({ status: "success" }),
+    ToolExecution.countDocuments({ status: { $ne: "success" } }),
     UsageLog.aggregate([
       {
         $group: {
@@ -99,6 +108,29 @@ export async function getDashboardStats() {
       },
     ]),
     Conversation.countDocuments({ createdAt: { $gte: since24h } }),
+    getAIProviderConfig(),
+    Conversation.aggregate([
+      { $match: { createdAt: { $gte: sinceRange } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+          conversations: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
+    UsageLog.aggregate([
+      { $match: { createdAt: { $gte: sinceRange } } },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+          requests: { $sum: 1 },
+          tokens: { $sum: "$totalTokens" },
+          avgLatencyMs: { $avg: "$latencyMs" },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
   ]);
 
   const usageStats = usageAgg[0] || {
@@ -106,6 +138,33 @@ export async function getDashboardStats() {
     totalTokens: 0,
     avgLatencyMs: 0,
   };
+
+  const dailyMap = new Map();
+  for (const row of dailyConvs) {
+    dailyMap.set(row._id, {
+      date: row._id,
+      conversations: row.conversations,
+      requests: 0,
+      tokens: 0,
+      avgLatencyMs: 0,
+    });
+  }
+  for (const row of dailyUsage) {
+    const existing = dailyMap.get(row._id) || {
+      date: row._id,
+      conversations: 0,
+      requests: 0,
+      tokens: 0,
+      avgLatencyMs: 0,
+    };
+    existing.requests = row.requests;
+    existing.tokens = row.tokens;
+    existing.avgLatencyMs = Math.round(row.avgLatencyMs || 0);
+    dailyMap.set(row._id, existing);
+  }
+  const dailyActivity = Array.from(dailyMap.values()).sort((a, b) =>
+    a.date.localeCompare(b.date),
+  );
 
   return {
     conversations: {
@@ -121,12 +180,19 @@ export async function getDashboardStats() {
     },
     tools: {
       totalExecutions: totalToolExecutions,
+      successfulExecutions: successfulToolExecutions,
+      failedExecutions: failedToolExecutions,
+    },
+    aiProvider: {
+      provider: aiProviderCfg.provider,
+      model: aiProviderCfg.model,
     },
     aiUsage: {
       totalRequests: usageStats.totalRequests,
       totalTokens: usageStats.totalTokens,
       avgLatencyMs: Math.round(usageStats.avgLatencyMs || 0),
     },
+    dailyActivity,
   };
 }
 
@@ -269,6 +335,36 @@ export async function listTools() {
       updatedAt: cfg?.updatedAt || null,
     };
   });
+}
+
+export async function listToolExecutions({
+  page = 1,
+  limit = 20,
+  toolName,
+  status,
+  startDate,
+  endDate,
+}) {
+  const filter = {};
+  if (toolName) filter.toolName = toolName;
+  if (status) filter.status = status;
+  if (startDate || endDate) {
+    filter.createdAt = {};
+    if (startDate) filter.createdAt.$gte = new Date(startDate);
+    if (endDate) filter.createdAt.$lte = new Date(endDate);
+  }
+
+  const skip = (page - 1) * limit;
+  const [items, total] = await Promise.all([
+    ToolExecution.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    ToolExecution.countDocuments(filter),
+  ]);
+
+  return { items, pagination: buildPagination(page, limit, total) };
 }
 
 export async function updateToolConfig(idOrName, updates, adminId) {
@@ -424,20 +520,36 @@ export async function getUsageSummary({ startDate, endDate }) {
     if (endDate) match.createdAt.$lte = new Date(endDate);
   }
 
-  const byProviderModel = await UsageLog.aggregate([
-    { $match: match },
-    {
-      $group: {
-        _id: { provider: "$provider", model: "$model" },
-        requests: { $sum: 1 },
-        promptTokens: { $sum: "$promptTokens" },
-        completionTokens: { $sum: "$completionTokens" },
-        totalTokens: { $sum: "$totalTokens" },
-        avgLatencyMs: { $avg: "$latencyMs" },
-        toolCalls: { $sum: "$toolCallsCount" },
+  const [byProviderModel, dailySeries] = await Promise.all([
+    UsageLog.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: { provider: "$provider", model: "$model" },
+          requests: { $sum: 1 },
+          promptTokens: { $sum: "$promptTokens" },
+          completionTokens: { $sum: "$completionTokens" },
+          totalTokens: { $sum: "$totalTokens" },
+          avgLatencyMs: { $avg: "$latencyMs" },
+          toolCalls: { $sum: "$toolCallsCount" },
+        },
       },
-    },
-    { $sort: { requests: -1 } },
+      { $sort: { requests: -1 } },
+    ]),
+    UsageLog.aggregate([
+      { $match: match },
+      {
+        $group: {
+          _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+          requests: { $sum: 1 },
+          promptTokens: { $sum: "$promptTokens" },
+          completionTokens: { $sum: "$completionTokens" },
+          totalTokens: { $sum: "$totalTokens" },
+          avgLatencyMs: { $avg: "$latencyMs" },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
   ]);
 
   return {
@@ -450,6 +562,14 @@ export async function getUsageSummary({ startDate, endDate }) {
       totalTokens: row.totalTokens,
       avgLatencyMs: Math.round(row.avgLatencyMs || 0),
       toolCalls: row.toolCalls,
+    })),
+    dailySeries: dailySeries.map((row) => ({
+      date: row._id,
+      requests: row.requests,
+      promptTokens: row.promptTokens,
+      completionTokens: row.completionTokens,
+      totalTokens: row.totalTokens,
+      avgLatencyMs: Math.round(row.avgLatencyMs || 0),
     })),
   };
 }

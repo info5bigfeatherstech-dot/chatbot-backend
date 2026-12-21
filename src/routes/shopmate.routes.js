@@ -22,8 +22,8 @@ import {
   closeSession,
   touchSession,
   createOrRefreshSession,
+  requireActiveSession,
 } from '../services/session.service.js';
-import { Conversation } from '../models/Conversation.js';
 import { env } from '../config/env.js';
 import { ServiceUnavailableError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
@@ -55,6 +55,7 @@ router.post(
       sessionId: data.conversationId,
       language: data.language,
       welcomeMessage: data.welcomeMessage,
+      ttlSeconds: env.CHAT_SESSION_TTL_SECONDS,
     });
   })
 );
@@ -67,12 +68,18 @@ router.get(
   optionalCustomerAuth,
   validateRequest({ params: conversationIdParamSchema }),
   asyncHandler(async (req, res) => {
+    await requireActiveSession({
+      authContext: req.customerAuth,
+      sessionId: req.params.id,
+      conversationId: req.params.id,
+    });
     const data = await getConversationDetails(req.params.id, req.customerAuth);
     res.status(200).json({
       success: true,
       sessionId: data.conversation.conversationId,
       language: data.conversation.language,
       messages: data.messages,
+      ttlSeconds: env.CHAT_SESSION_TTL_SECONDS,
     });
   })
 );
@@ -90,6 +97,17 @@ router.post(
     const requestId = bodyRequestId || `req_${crypto.randomUUID()}`;
     const reqStart = Date.now();
     const abortController = new AbortController();
+    const activeConversationId = conversationId || sessionId || null;
+    await requireActiveSession({
+      authContext: req.customerAuth,
+      sessionId: activeConversationId,
+      conversationId: activeConversationId,
+    });
+    await touchSession({
+      authContext: req.customerAuth,
+      sessionId: activeConversationId,
+      conversationId: activeConversationId,
+    });
 
     logger.info(
       {
@@ -131,6 +149,7 @@ router.post(
         message: result.message.content,
         language: result.language,
         products: Array.isArray(result.products) ? result.products : [],
+        orders: Array.isArray(result.orders) ? result.orders : [],
         provider: result.provider,
         model: result.model,
         usage: result.usage,
@@ -155,6 +174,17 @@ router.post(
     const requestId = bodyRequestId || `req_${crypto.randomUUID()}`;
     const abortController = new AbortController();
     const timeoutId = setTimeout(() => abortController.abort('CHAT_TIMEOUT'), env.CHAT_TIMEOUT_MS);
+    const activeConversationId = conversationId || sessionId || null;
+    await requireActiveSession({
+      authContext: req.customerAuth,
+      sessionId: activeConversationId,
+      conversationId: activeConversationId,
+    });
+    await touchSession({
+      authContext: req.customerAuth,
+      sessionId: activeConversationId,
+      conversationId: activeConversationId,
+    });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -198,11 +228,12 @@ router.delete(
   optionalCustomerAuth,
   validateRequest({ params: conversationIdParamSchema }),
   asyncHandler(async (req, res) => {
-    await Conversation.updateOne(
-      { conversationId: req.params.id },
-      { $set: { status: 'archived' } }
-    );
-    res.status(200).json({ success: true });
+    const data = await closeSession({
+      authContext: req.customerAuth,
+      conversationId: req.params.id,
+      sessionId: req.params.id,
+    });
+    res.status(200).json({ success: true, data });
   })
 );
 

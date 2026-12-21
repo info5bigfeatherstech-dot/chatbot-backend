@@ -321,7 +321,7 @@ test('searchProducts routes sale/discounted queries to /products/all?tags=on-sal
                 name: 'Anklet Set',
                 minPrice: 144,
                 maxDiscountPercentage: 28,
-                category: { name: 'Anklets & Toe Rings' },
+                category: { name: 'Jewellery' },
                 inStock: true,
               },
               {

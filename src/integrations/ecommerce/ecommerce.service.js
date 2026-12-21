@@ -6,6 +6,7 @@ import { env } from "../../config/env.js";
 import { CACHE_PREFIX } from "../../constants/index.js";
 import { ExternalServiceError, ForbiddenError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
+import { policyService } from "./policy.service.js";
 
 function extractVariantStock(raw = {}) {
   if (typeof raw.stock === "number" || typeof raw.quantity === "number") {
@@ -92,25 +93,74 @@ function normalizeProduct(raw = {}) {
   };
 }
 
+function resolveOrderItemImage(item = {}) {
+  const product = item.productId && typeof item.productId === "object" ? item.productId : null;
+  const candidates = [
+    item.image,
+    item.imageUrl,
+    item.productImage,
+    item.thumbnail,
+    Array.isArray(item.images) ? item.images[0] : null,
+    product ? extractFirstImage(product) : null,
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) return c.trim();
+    if (c && typeof c.url === "string" && c.url.trim()) return c.url.trim();
+  }
+  return null;
+}
+
 function normalizeOrder(raw = {}) {
+  const rawItems = Array.isArray(raw.items)
+    ? raw.items
+    : Array.isArray(raw.lineItems)
+      ? raw.lineItems
+      : raw.item && typeof raw.item === "object"
+        ? [raw.item]
+        : [];
+
+  const items = rawItems.map((item) => {
+    const product = item.productId && typeof item.productId === "object" ? item.productId : null;
+    const productId = String(product?._id || product?.id || item.productId || item.product || "");
+    const name =
+      item.productName ||
+      item.name ||
+      item.title ||
+      product?.name ||
+      product?.title ||
+      "Product";
+    const slug = item.slug || item.productSlug || product?.slug || null;
+    const productUrl = slug ? `/product/${encodeURIComponent(slug)}` : null;
+    const image = resolveOrderItemImage(item);
+
+    return {
+      productId,
+      name,
+      quantity: Number(item.quantity || 1),
+      price: item.price ?? item.unitPrice ?? item.finalPrice ?? item.sellingPrice ?? null,
+      image,
+      slug,
+      productUrl,
+    };
+  });
+
+  const orderId = String(raw.orderId || raw.id || raw._id || "");
+  const orderNumber = raw.orderNumber || raw.number || null;
+
   return {
-    orderId: String(raw.orderId || raw.id || raw._id || ""),
-    orderNumber: raw.orderNumber || raw.number || null,
-    status: raw.status || "unknown",
-    total: raw.total ?? raw.totalAmount ?? null,
-    currency: raw.currency || "USD",
+    orderId,
+    orderNumber,
+    status: raw.orderStatus || raw.status || "unknown",
+    total: raw.totalAmount ?? raw.total ?? raw.grandTotal ?? null,
+    currency: raw.currency || "INR",
     createdAt: raw.createdAt || null,
-    items: Array.isArray(raw.items)
-      ? raw.items.map((item) => ({
-          productId: String(item.productId || item.product || ""),
-          name: item.name || item.title || "",
-          quantity: Number(item.quantity || 1),
-          price: item.price ?? null,
-        }))
-      : [],
+    orderUrl: "/account/orders",
+    profileUrl: "/account/profile",
+    items,
     shippingAddressSummary: raw.shippingAddress
       ? {
           city: raw.shippingAddress.city || null,
+          state: raw.shippingAddress.state || null,
           country: raw.shippingAddress.country || null,
         }
       : null,
@@ -226,7 +276,9 @@ function matchCategoryDynamically(categoryInput, categories = []) {
   if (byNormalizedExact) return byNormalizedExact;
 
   // 4. Token overlap / partial match across live category name and slug
-  const needleTokens = normalizedNeedle.split(" ").filter((t) => t.length >= 2);
+  const needleTokens = normalizedNeedle
+    .split(" ")
+    .filter((t) => t.length >= 3 && t !== "and" && t !== "for" && t !== "with");
   let bestMatch = null;
   let bestScore = 0;
 
@@ -247,7 +299,7 @@ function matchCategoryDynamically(categoryInput, categories = []) {
     if (needleTokens.length > 0) {
       const catTokens = new Set(catHay.split(" ").filter(Boolean));
       const matchedTokens = needleTokens.filter(
-        (t) => catTokens.has(t) || catHay.includes(t),
+        (t) => catTokens.has(t),
       );
       if (matchedTokens.length > 0) {
         const score = matchedTokens.length * 10 - Math.abs(catTokens.size - needleTokens.length);
@@ -265,6 +317,11 @@ function matchCategoryDynamically(categoryInput, categories = []) {
 export class EcommerceService {
   constructor(client = ecommerceClient) {
     this.client = client;
+  }
+
+  async getStorePolicy(args = {}, options = {}) {
+    void options;
+    return { data: await policyService.getStorePolicy(args), cacheHit: false };
   }
 
   async getCategories(options = {}) {
@@ -330,24 +387,45 @@ export class EcommerceService {
       minPrice,
       maxPrice,
       minDiscount,
+      sort,
       page = 1,
       limit = 20,
     },
     options = {},
   ) {
     const normalizedQuery = String(query || "").trim();
+    let categoryInput = category ? String(category).trim() : "";
+    let categoryResolvedFromQuery = false;
     const isGenericSaleQuery =
       /^(on[\s-]?)?sale(\s+products|\s+items)?$|^discounted?(\s+products|\s+items)?$|^offers?$|^deals?$/i.test(
         normalizedQuery,
       );
+    const isBestsellerQuery =
+      sort === "bestsellers" ||
+      /^(best[\s-]?sellers?|bestselling|trending|popular)(\s+products|\s+items)?$/i.test(
+        normalizedQuery,
+      );
     const effectiveOnSale = Boolean(onSale || tags === "on-sale" || isGenericSaleQuery);
-    const effectiveTags = tags || (effectiveOnSale ? "on-sale" : undefined);
-    const effectiveQuery = isGenericSaleQuery ? "" : normalizedQuery;
+    const effectiveTags =
+      tags || (effectiveOnSale ? "on-sale" : isBestsellerQuery ? "bestselling-jewelry" : undefined);
+    let effectiveQuery = isGenericSaleQuery || isBestsellerQuery ? "" : normalizedQuery;
 
     let resolvedCategory = null;
     let availableCategories = [];
-    if (category && String(category).trim()) {
-      const catLookup = await this.resolveCategory(category, options);
+    if (!categoryInput && normalizedQuery && !isGenericSaleQuery && !isBestsellerQuery) {
+      const queryCategoryLookup = await this.resolveCategory(normalizedQuery, options);
+      if (queryCategoryLookup.resolved) {
+        categoryInput = normalizedQuery;
+        resolvedCategory = queryCategoryLookup.resolved;
+        availableCategories = queryCategoryLookup.categories;
+        categoryResolvedFromQuery = true;
+      }
+    }
+
+    if (categoryInput) {
+      const catLookup = resolvedCategory
+        ? { resolved: resolvedCategory, categories: availableCategories }
+        : await this.resolveCategory(categoryInput, options);
       resolvedCategory = catLookup.resolved;
       availableCategories = catLookup.categories;
 
@@ -379,6 +457,10 @@ export class EcommerceService {
       }
     }
 
+    if (categoryResolvedFromQuery && resolvedCategory) {
+      effectiveQuery = "";
+    }
+
     const effectiveCategoryId = resolvedCategory?.id || undefined;
 
     const cacheHash = crypto
@@ -392,6 +474,7 @@ export class EcommerceService {
           minPrice,
           maxPrice,
           minDiscount,
+          sort: sort || null,
           page,
           limit,
         }),
@@ -450,6 +533,48 @@ export class EcommerceService {
     }
 
     const allRawItems = [...rawList];
+
+    // If literal multi-word search on /products/search returned 0 items, retry by individual tokens
+    if (!useListEndpoint && allRawItems.length === 0 && effectiveQuery.includes(" ")) {
+      const tokens = effectiveQuery
+        .split(/\s+/)
+        .map((t) => t.replace(/[^a-zA-Z0-9-]/g, "").trim())
+        .filter((t) => t.length >= 3)
+        .slice(0, 3);
+
+      if (tokens.length > 1) {
+        const seenIds = new Set();
+        for (const token of tokens) {
+          const tokenRaw = await this.client.request({
+            method: "GET",
+            url: targetUrl,
+            params: {
+              q: token,
+              ...(effectiveCategoryId ? { category: effectiveCategoryId } : {}),
+              ...(typeof minPrice === "number" ? { minPrice } : {}),
+              ...(typeof maxPrice === "number" ? { maxPrice } : {}),
+              page: 1,
+              limit,
+            },
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+            requestId: options.requestId,
+          });
+          const tokenList =
+            tokenRaw?.products ?? tokenRaw?.items ?? tokenRaw?.data ?? [];
+          if (Array.isArray(tokenList)) {
+            for (const item of tokenList) {
+              const id = String(item?._id || item?.id || item?.slug || "");
+              if (id && !seenIds.has(id)) {
+                seenIds.add(id);
+                allRawItems.push(item);
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Fetch remaining pages when listing sale/all products with server-side pagination
     let currentPage = page;
     let hasNext = Boolean(raw?.pagination?.hasNextPage);
@@ -469,7 +594,30 @@ export class EcommerceService {
 
     let items;
     try {
-      items = allRawItems.map(normalizeProduct);
+      items = allRawItems
+        .filter((rawItem) => {
+          if (!useCategoryEndpoint || !resolvedCategory) return true;
+          const rawCategory = rawItem?.category;
+          const rawCategoryId =
+            typeof rawCategory === "object"
+              ? String(rawCategory?._id || rawCategory?.id || "")
+              : "";
+          const rawCategoryName =
+            typeof rawCategory === "object"
+              ? String(rawCategory?.name || "")
+              : typeof rawCategory === "string"
+                ? rawCategory
+                : "";
+          if (rawCategoryId && rawCategoryId !== resolvedCategory.id) return false;
+          if (
+            rawCategoryName &&
+            normalizeCategoryToken(rawCategoryName) !== normalizeCategoryToken(resolvedCategory.name)
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map(normalizeProduct);
     } catch (normErr) {
       logger.warn(
         { stage: "ecommerce_normalization_error", err: normErr.message },
@@ -496,14 +644,24 @@ export class EcommerceService {
     }
 
     if (typeof minPrice === "number") {
-      items = items.filter((p) => p.price === null || p.price >= minPrice);
+      items = items.filter((p) => typeof p.price === "number" && p.price >= minPrice);
     }
     if (typeof maxPrice === "number") {
-      items = items.filter((p) => p.price === null || p.price <= maxPrice);
+      items = items.filter((p) => typeof p.price === "number" && p.price <= maxPrice);
     }
     if (typeof minDiscount === "number") {
       items = items.filter(
         (p) => typeof p.discountPercentage === "number" && p.discountPercentage >= minDiscount,
+      );
+    }
+
+    if (sort === "price-asc") {
+      items.sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
+    } else if (sort === "price-desc") {
+      items.sort((a, b) => (b.price ?? -Infinity) - (a.price ?? -Infinity));
+    } else if (sort === "discount-desc") {
+      items.sort(
+        (a, b) => (b.discountPercentage ?? 0) - (a.discountPercentage ?? 0),
       );
     }
 

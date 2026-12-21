@@ -9,6 +9,7 @@ export const searchProductsSchema = z
     minPrice: z.coerce.number().min(0).optional(),
     maxPrice: z.coerce.number().min(0).optional(),
     minDiscount: z.coerce.number().min(0).max(100).optional(),
+    sort: z.enum(['price-asc', 'price-desc', 'discount-desc', 'bestsellers']).optional(),
     page: z.coerce.number().int().min(1).max(50).default(1),
     limit: z.coerce.number().int().min(1).max(50).default(20),
   })
@@ -18,6 +19,7 @@ export const searchProductsSchema = z
       Boolean(data.category) ||
       Boolean(data.tags) ||
       Boolean(data.onSale) ||
+      Boolean(data.sort) ||
       typeof data.minPrice === 'number' ||
       typeof data.maxPrice === 'number' ||
       typeof data.minDiscount === 'number',
@@ -61,6 +63,27 @@ export const getDefaultAddressSchema = z.object({});
 
 export const getCategoriesSchema = z.object({});
 
+export const getStorePolicySchema = z
+  .object({
+    policyType: z
+      .enum([
+        'return',
+        'refund',
+        'exchange',
+        'cancellation',
+        'shipping',
+        'privacy',
+        'terms',
+        'contact',
+        'faq',
+      ])
+      .optional(),
+    query: z.string().trim().max(300).optional(),
+  })
+  .refine((data) => Boolean(data.policyType) || Boolean(data.query), {
+    message: 'Provide policyType or a policy-related query',
+  });
+
 export const checkDeliveryAvailabilitySchema = z.object({
   pincode: z
     .string({ required_error: 'pincode is required' })
@@ -69,6 +92,18 @@ export const checkDeliveryAvailabilitySchema = z.object({
 });
 
 export const TOOL_JSON_SCHEMAS = {
+  getStorePolicy: {
+    type: 'object',
+    properties: {
+      policyType: {
+        type: 'string',
+        enum: ['return', 'refund', 'exchange', 'cancellation', 'shipping', 'privacy', 'terms', 'contact', 'faq'],
+        description: 'Optional store policy area.',
+      },
+      query: { type: 'string', description: 'Optional customer policy question or relevant policy query.' },
+    },
+    required: [],
+  },
   getCategories: {
     type: 'object',
     properties: {},
@@ -96,6 +131,11 @@ export const TOOL_JSON_SCHEMAS = {
       minPrice: { type: 'number', description: 'Optional minimum price' },
       maxPrice: { type: 'number', description: 'Optional maximum price' },
       minDiscount: { type: 'number', description: 'Optional minimum discount percentage (0-100)' },
+      sort: {
+        type: 'string',
+        enum: ['price-asc', 'price-desc', 'discount-desc', 'bestsellers'],
+        description: 'Optional sort/discovery mode: price-asc for cheapest, price-desc for highest price, discount-desc for biggest discounts, bestsellers for popular/best-selling products.',
+      },
       page: { type: 'integer', description: 'Page number (default 1)' },
       limit: { type: 'integer', description: 'Items per page (default 20)' },
     },
