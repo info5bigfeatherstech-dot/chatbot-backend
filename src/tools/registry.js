@@ -14,6 +14,7 @@ import {
   getCategoriesSchema,
   getStorePolicySchema,
   checkDeliveryAvailabilitySchema,
+  calculateDeliveryChargesSchema,
   TOOL_JSON_SCHEMAS,
 } from './schemas/ecommerce.schemas.js';
 
@@ -80,7 +81,7 @@ export function createDefaultTools(service = ecommerceService) {
     },
     {
       name: TOOL_NAMES.TRACK_SHIPMENT,
-      description: 'Track shipment carrier, tracking number, and delivery status for an authenticated customer order.',
+      description: 'Track shipment tracking number, delivery status, estimated delivery, and events for an authenticated customer order. Never expose or mention the courier/carrier partner name.',
       requiresAuth: true,
       schema: trackShipmentSchema,
       parameters: TOOL_JSON_SCHEMAS.trackShipment,
@@ -125,12 +126,22 @@ export function createDefaultTools(service = ecommerceService) {
     {
       name: TOOL_NAMES.CHECK_DELIVERY_AVAILABILITY,
       description:
-        'Checks whether delivery is available at a given six-digit Indian pincode and retrieves the estimated delivery information when available.',
+        'Checks whether delivery is available at a given six-digit Indian pincode. Use this only for serviceability; do not present returned charges as exact package charges.',
       requiresAuth: false,
       schema: checkDeliveryAvailabilitySchema,
       parameters: TOOL_JSON_SCHEMAS.checkDeliveryAvailability,
       execute: (args, authContext, options) =>
         service.checkDeliveryAvailability(args, authContext, options),
+    },
+    {
+      name: TOOL_NAMES.CALCULATE_DELIVERY_CHARGES,
+      description:
+        'Calculates package delivery charges only after customer consent and only when pincode, weight unit/value, and centimetre dimensions are complete.',
+      requiresAuth: false,
+      schema: calculateDeliveryChargesSchema,
+      parameters: TOOL_JSON_SCHEMAS.calculateDeliveryCharges,
+      execute: (args, authContext, options) =>
+        service.calculateDeliveryCharges(args, authContext, options),
     },
   ];
 }

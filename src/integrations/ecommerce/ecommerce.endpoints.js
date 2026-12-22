@@ -26,6 +26,8 @@ export const ECOMMERCE_ENDPOINTS = Object.freeze({
   GET_MY_ADDRESSES: "/addresses",
   CHECK_DELIVERY_AVAILABILITY: (pincode) =>
     `/delivery/delivery-charges/${encodeURIComponent(pincode)}`,
+  CALCULATE_DELIVERY_CHARGES: (pincode) =>
+    `/delivery/delivery-charges/${encodeURIComponent(pincode)}`,
 });
 
 export default ECOMMERCE_ENDPOINTS;

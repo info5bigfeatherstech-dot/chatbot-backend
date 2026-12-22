@@ -40,6 +40,7 @@ export const TOOL_NAMES = Object.freeze({
   GET_MY_ADDRESSES: 'getMyAddresses',
   GET_DEFAULT_ADDRESS: 'getDefaultAddress',
   CHECK_DELIVERY_AVAILABILITY: 'checkDeliveryAvailability',
+  CALCULATE_DELIVERY_CHARGES: 'calculateDeliveryCharges',
   GET_STORE_POLICY: 'getStorePolicy',
 });
 

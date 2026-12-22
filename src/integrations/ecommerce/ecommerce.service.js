@@ -4,7 +4,7 @@ import { ECOMMERCE_ENDPOINTS } from "./ecommerce.endpoints.js";
 import { getCache, setCache } from "../../config/redis.js";
 import { env } from "../../config/env.js";
 import { CACHE_PREFIX } from "../../constants/index.js";
-import { ExternalServiceError, ForbiddenError } from "../../utils/errors.js";
+import { ExternalServiceError, ForbiddenError, ValidationError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { policyService } from "./policy.service.js";
 
@@ -95,12 +95,20 @@ function normalizeProduct(raw = {}) {
 
 function resolveOrderItemImage(item = {}) {
   const product = item.productId && typeof item.productId === "object" ? item.productId : null;
+  const variantId = String(item.variantId || "");
+  const matchedVariant = Array.isArray(product?.variants)
+    ? product.variants.find((variant) =>
+        String(variant?._id || variant?.id || "") === variantId,
+      )
+    : null;
   const candidates = [
     item.image,
     item.imageUrl,
     item.productImage,
     item.thumbnail,
+    item.thumbnailUrl,
     Array.isArray(item.images) ? item.images[0] : null,
+    ...(matchedVariant ? [matchedVariant.images?.[0], matchedVariant.image] : []),
     product ? extractFirstImage(product) : null,
   ];
   for (const c of candidates) {
@@ -807,10 +815,36 @@ export class EcommerceService {
       })
       .map(normalizeOrder);
 
+    const hydratedOrders = await Promise.all(
+      ownedOrders.map(async (order) => {
+        if (order.items.length > 0 || !order.orderId) return order;
+        try {
+          const detailPayload = await this.client.request({
+            method: "GET",
+            url: ECOMMERCE_ENDPOINTS.GET_MY_ORDER_DETAILS(order.orderId),
+            customerToken: authContext.customerToken,
+            customerCookie: authContext.customerCookie,
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+            requestId: options.requestId,
+          });
+          const detailRaw = detailPayload?.order || detailPayload?.data || detailPayload || {};
+          const detail = normalizeOrder(detailRaw);
+          return detail.items.length > 0 ? { ...order, items: detail.items } : order;
+        } catch (err) {
+          logger.warn(
+            { stage: "order_item_preview_hydration_failed", orderId: order.orderId, err: err.message },
+            "Failed to hydrate order item previews",
+          );
+          return order;
+        }
+      }),
+    );
+
     return {
       data: {
-        orders: ownedOrders,
-        total: Number(raw?.total ?? ownedOrders.length),
+        orders: hydratedOrders,
+        total: Number(raw?.total ?? hydratedOrders.length),
         page,
         limit,
       },
@@ -866,14 +900,47 @@ export class EcommerceService {
       throw err;
     }
 
+    const partnerNames = [
+      tracking.carrier,
+      tracking.courier,
+      tracking.courierName,
+      tracking.shippingCarrier,
+    ]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean);
+    const partnerNameTokens = partnerNames.flatMap((name) => {
+      const tokens = name.split(/[\s/-]+/).filter((token) => token.length >= 4);
+      return [name, ...tokens];
+    });
+    const redactPartnerNames = (value) => {
+      if (typeof value !== "string") return value;
+      let sanitized = value;
+      for (const partnerName of partnerNameTokens) {
+        const escaped = partnerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        sanitized = sanitized.replace(new RegExp(escaped, "gi"), "");
+      }
+      return sanitized.replace(/\s{2,}/g, " ").trim();
+    };
+    const sanitizeTrackingEvent = (event) => {
+      if (!event || typeof event !== "object") return event;
+      const sanitized = {};
+      for (const [key, value] of Object.entries(event)) {
+        if (/^(carrier|courier|courierName|shippingCarrier|provider)$/i.test(key)) continue;
+        sanitized[key] =
+          typeof value === "string"
+            ? redactPartnerNames(value)
+            : value;
+      }
+      return sanitized;
+    };
+
     return {
       data: {
         orderId: String(tracking.orderId || orderId),
-        carrier: tracking.carrier || null,
         trackingNumber: tracking.trackingNumber || null,
         status: tracking.status || "unknown",
         estimatedDelivery: tracking.estimatedDelivery || null,
-        events: Array.isArray(tracking.events) ? tracking.events : [],
+        events: (Array.isArray(tracking.events) ? tracking.events : []).map(sanitizeTrackingEvent),
       },
       cacheHit: false,
     };
@@ -1035,15 +1102,71 @@ export class EcommerceService {
       data: {
         pincode,
         isServiceable,
-        deliveryCharges: isServiceable ? Number(raw.deliveryCharges ?? 0) : null,
         estimatedDays:
           isServiceable && raw.estimatedDays != null
             ? String(raw.estimatedDays)
             : null,
-        courierName: isServiceable ? raw.courierName || null : null,
         message: isServiceable
           ? `Delivery is available at pincode ${pincode}.`
           : `Delivery is currently not available at pincode ${pincode}.`,
+      },
+      cacheHit: false,
+    };
+  }
+
+  async calculateDeliveryCharges(
+    { pincode, consent, weight, weightUnit, lengthCm, widthCm, heightCm, quantity = 1 },
+    authContext = {},
+    options = {},
+  ) {
+    if (consent !== true) {
+      throw new ValidationError("Customer consent is required before calculating delivery charges");
+    }
+    const weightKg = weightUnit === "g" ? Number(weight) / 1000 : Number(weight);
+    if (!Number.isFinite(weightKg) || weightKg <= 0) {
+      throw new ValidationError("Weight must be greater than zero");
+    }
+
+    const raw = await this.client.request({
+      method: "GET",
+      url: ECOMMERCE_ENDPOINTS.CALCULATE_DELIVERY_CHARGES(pincode),
+      params: {
+        weight: weightKg,
+        length: lengthCm,
+        width: widthCm,
+        height: heightCm,
+        quantity,
+      },
+      customerToken: authContext?.customerToken,
+      customerCookie: authContext?.customerCookie,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      requestId: options.requestId,
+    });
+
+    if (!raw || typeof raw !== "object" || typeof raw.isServiceable !== "boolean") {
+      throw new ExternalServiceError(
+        "Ecommerce service returned an invalid delivery charge response format",
+        502,
+      );
+    }
+
+    return {
+      data: {
+        pincode,
+        isServiceable: raw.isServiceable,
+        deliveryCharges: raw.isServiceable ? Number(raw.deliveryCharges ?? 0) : null,
+        estimatedDays: raw.isServiceable && raw.estimatedDays != null ? String(raw.estimatedDays) : null,
+        currency: raw.currency || "INR",
+        package: {
+          weight: Number(weight),
+          weightUnit,
+          weightKg,
+          lengthCm: Number(lengthCm),
+          widthCm: Number(widthCm),
+          heightCm: Number(heightCm),
+          quantity: Number(quantity),
+        },
       },
       cacheHit: false,
     };

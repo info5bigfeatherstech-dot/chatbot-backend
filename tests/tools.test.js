@@ -87,6 +87,45 @@ test('EcommerceService.getMyOrderDetails enforces customer order ownership', asy
   );
 });
 
+test('EcommerceService.trackShipment removes courier partner information', async () => {
+  const client = new EcommerceClient({
+    httpClient: {
+      async request() {
+        return {
+          status: 200,
+          data: {
+            tracking: {
+              orderId: 'ord_tracking',
+              carrier: 'Xpressbees Surface',
+              courierName: 'Xpressbees Surface',
+              trackingNumber: 'TRK123',
+              status: 'in_transit',
+              events: [
+                {
+                  status: 'In transit',
+                  carrier: 'Xpressbees Surface',
+                  description: 'Shipment moved via Xpressbees Surface',
+                },
+              ],
+            },
+          },
+        };
+      },
+    },
+  });
+  const service = new EcommerceService(client);
+  const { data } = await service.trackShipment(
+    { orderId: 'ord_tracking' },
+    { externalCustomerId: 'cust_1', customerToken: 'token' }
+  );
+
+  assert.equal(Object.hasOwn(data, 'carrier'), false);
+  assert.equal(Object.hasOwn(data, 'courierName'), false);
+  assert.equal(Object.hasOwn(data.events[0], 'carrier'), false);
+  assert.doesNotMatch(data.events[0].description, /Xpressbees/i);
+  assert.equal(data.trackingNumber, 'TRK123');
+});
+
 test('ToolExecutor handles external ecommerce API failures gracefully', async () => {
   const failingClient = new EcommerceClient({
     httpClient: {
@@ -149,6 +188,67 @@ test('ToolExecutor allows price-only searchProducts without keyword and filters 
   assert.equal(calledUrl, '/products/all');
   assert.equal(res.data.products.length, 1);
   assert.equal(res.data.products[0].name, 'Ring');
+});
+
+test('EcommerceService.getMyOrders hydrates item previews omitted by list response', async () => {
+  const calls = [];
+  const mockHttpClient = {
+    async request(cfg) {
+      calls.push(cfg);
+      if (cfg.url === '/orders/items') {
+        return {
+          status: 200,
+          data: {
+            success: true,
+            orders: [
+              {
+                orderId: 'ord_preview',
+                orderNumber: 'FAB-ECOMM-1',
+                orderStatus: 'pending',
+                totalAmount: 100,
+              },
+            ],
+          },
+        };
+      }
+      if (cfg.url === '/orders/items/ord_preview') {
+        return {
+          status: 200,
+          data: {
+            success: true,
+            order: {
+              orderId: 'ord_preview',
+              items: [
+                {
+                  productId: {
+                    _id: 'prod_1',
+                    name: 'Sample Product',
+                    slug: 'sample-product',
+                    imageUrl: 'https://example.com/sample.webp',
+                  },
+                  quantity: 2,
+                  price: 50,
+                },
+              ],
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${cfg.url}`);
+    },
+  };
+  const client = new EcommerceClient({ httpClient: mockHttpClient });
+  const service = new EcommerceService(client);
+  const { data } = await service.getMyOrders(
+    {},
+    { customerToken: 'token', externalCustomerId: 'cust_1' }
+  );
+
+  assert.equal(calls.some((call) => call.url === '/orders/items/ord_preview'), true);
+  assert.equal(data.orders.length, 1);
+  assert.equal(data.orders[0].items.length, 1);
+  assert.equal(data.orders[0].items[0].name, 'Sample Product');
+  assert.equal(data.orders[0].items[0].image, 'https://example.com/sample.webp');
 });
 
 test('EcommerceClient differentiates AUTH_EXPIRED (401), ACCESS_DENIED (403), ORDER_NOT_FOUND (404), and ECOMMERCE_API_TIMEOUT', async () => {
@@ -401,12 +501,13 @@ test('checkDeliveryAvailability validates 6-digit string pincode and handles ser
   assert.equal(invalidRes.ok, false);
   assert.match(invalidRes.error, /6-digit/i);
 
-  // Number instead of string rejected
+  // Numeric tool arguments are normalized to strings for 6-digit pincodes
   const numRes = await executor.execute({
     toolName: 'checkDeliveryAvailability',
     rawArguments: { pincode: 110045 },
   });
-  assert.equal(numRes.ok, false);
+  assert.equal(numRes.ok, true);
+  assert.equal(numRes.data.pincode, '110045');
 
   // Serviceable pincode + auth forwarding
   const okRes = await executor.execute({
@@ -416,10 +517,11 @@ test('checkDeliveryAvailability validates 6-digit string pincode and handles ser
   });
   assert.equal(okRes.ok, true);
   assert.equal(okRes.data.isServiceable, true);
-  assert.equal(okRes.data.deliveryCharges, 89.72);
   assert.equal(okRes.data.estimatedDays, '5');
-  assert.equal(calls[0].headers.Authorization, 'Bearer cust_tok');
-  assert.equal(calls[0].headers.Cookie, 'sid=1');
+  assert.equal(Object.hasOwn(okRes.data, 'deliveryCharges'), false);
+  const authenticatedCall = calls.find((call) => call.headers?.Authorization);
+  assert.equal(authenticatedCall?.headers.Authorization, 'Bearer cust_tok');
+  assert.equal(authenticatedCall?.headers.Cookie, 'sid=1');
 
   // Non-serviceable pincode
   const nonServ = await executor.execute({
@@ -436,4 +538,62 @@ test('checkDeliveryAvailability validates 6-digit string pincode and handles ser
   });
   assert.equal(badFmt.ok, false);
   assert.match(badFmt.error, /invalid delivery serviceability/i);
+});
+
+test('calculateDeliveryCharges requires consent and complete dimensions', async () => {
+  const calls = [];
+  const client = new EcommerceClient({
+    httpClient: {
+      async request(cfg) {
+        calls.push(cfg);
+        return {
+          status: 200,
+          data: {
+            success: true,
+            isServiceable: true,
+            deliveryCharges: 57.62,
+            estimatedDays: '4',
+            currency: 'INR',
+          },
+        };
+      },
+    },
+  });
+  const service = new EcommerceService(client);
+  const registry = new ToolRegistry(createDefaultTools(service));
+  const executor = new ToolExecutor(registry, { useDbConfig: false, recordExecutions: false });
+
+  const missingConsent = await executor.execute({
+    toolName: 'calculateDeliveryCharges',
+    rawArguments: {
+      pincode: '110008',
+      consent: false,
+      weight: 500,
+      weightUnit: 'g',
+      lengthCm: 20,
+      widthCm: 15,
+      heightCm: 10,
+    },
+  });
+  assert.equal(missingConsent.ok, false);
+
+  const result = await executor.execute({
+    toolName: 'calculateDeliveryCharges',
+    rawArguments: {
+      pincode: '110008',
+      consent: true,
+      weight: 500,
+      weightUnit: 'g',
+      lengthCm: 20,
+      widthCm: 15,
+      heightCm: 10,
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.data.package.weightKg, 0.5);
+  assert.equal(calls[0].params.weight, 0.5);
+  assert.equal(calls[0].params.length, 20);
+  assert.equal(calls[0].params.width, 15);
+  assert.equal(calls[0].params.height, 10);
+  assert.equal(result.data.deliveryCharges, 57.62);
 });

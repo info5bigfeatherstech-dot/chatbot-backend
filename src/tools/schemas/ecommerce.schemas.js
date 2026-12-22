@@ -85,13 +85,47 @@ export const getStorePolicySchema = z
   });
 
 export const checkDeliveryAvailabilitySchema = z.object({
-  pincode: z
-    .string({ required_error: 'pincode is required' })
-    .trim()
-    .regex(/^\d{6}$/, 'Pincode must be a 6-digit Indian pincode'),
+  pincode: z.preprocess(
+    (value) => (typeof value === 'number' ? String(value) : value),
+    z
+      .string({ required_error: 'pincode is required' })
+      .trim()
+      .regex(/^\d{6}$/, 'Pincode must be a 6-digit Indian pincode'),
+  ),
+});
+
+export const calculateDeliveryChargesSchema = z.object({
+  pincode: z.preprocess(
+    (value) => (typeof value === 'number' ? String(value) : value),
+    z
+      .string({ required_error: 'pincode is required' })
+      .trim()
+      .regex(/^\d{6}$/, 'Pincode must be a 6-digit Indian pincode'),
+  ),
+  consent: z.literal(true, { required_error: 'Customer consent is required' }),
+  weight: z.coerce.number().positive('Weight must be greater than zero'),
+  weightUnit: z.enum(['g', 'kg']),
+  lengthCm: z.coerce.number().positive('Length must be greater than zero'),
+  widthCm: z.coerce.number().positive('Width must be greater than zero'),
+  heightCm: z.coerce.number().positive('Height must be greater than zero'),
+  quantity: z.coerce.number().int().positive().optional().default(1),
 });
 
 export const TOOL_JSON_SCHEMAS = {
+  calculateDeliveryCharges: {
+    type: 'object',
+    properties: {
+      pincode: { type: 'string', description: 'Six-digit Indian destination pincode.' },
+      consent: { type: 'boolean', description: 'Must be true only after the customer agrees to calculate exact charges.' },
+      weight: { type: 'number', description: 'Positive product/package weight.' },
+      weightUnit: { type: 'string', enum: ['g', 'kg'], description: 'Weight unit explicitly provided or known.' },
+      lengthCm: { type: 'number', description: 'Length in centimetres.' },
+      widthCm: { type: 'number', description: 'Width in centimetres.' },
+      heightCm: { type: 'number', description: 'Height in centimetres.' },
+      quantity: { type: 'integer', description: 'Optional package quantity (default 1).' },
+    },
+    required: ['pincode', 'consent', 'weight', 'weightUnit', 'lengthCm', 'widthCm', 'heightCm'],
+  },
   getStorePolicy: {
     type: 'object',
     properties: {
