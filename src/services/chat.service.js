@@ -12,7 +12,9 @@ import { ChatbotSetting } from '../models/ChatbotSetting.js';
 import { ConcurrencyLimiter } from '../utils/concurrency.js';
 import { env } from '../config/env.js';
 import { SSE_EVENTS, SUPPORTED_LANGUAGES } from '../constants/index.js';
-import { getLocalizedErrorMessage } from '../utils/i18n.js';
+import { getLocalizedErrorMessage, getOutOfScopeMessage } from '../utils/i18n.js';
+import { isExplicitlyOutOfScope, isInFabuniqoScope } from '../utils/scopeGuard.js';
+import { ecommerceService } from '../integrations/ecommerce/ecommerce.service.js';
 import { DEFAULT_SYSTEM_PROMPT } from '../config/defaultSystemPrompt.js';
 import { getActiveSystemPromptText } from './systemPrompt.service.js';
 import { logger } from '../utils/logger.js';
@@ -93,6 +95,13 @@ function applySearchContext(message = '', rawArguments = {}, history = []) {
   return args;
 }
 
+function detectMandatoryAccountTool(message = '') {
+  const text = String(message || '').trim();
+  if (/\bwishlist\b/i.test(text)) return 'getMyWishlist';
+  if (/\bcart\b/i.test(text)) return 'getMyCart';
+  return null;
+}
+
 function buildFallbackSearchArgs(message = '', history = []) {
   const text = message.trim();
   const args = { limit: 10 };
@@ -106,8 +115,14 @@ function buildFallbackSearchArgs(message = '', history = []) {
   if (/\b(sale|discount|discounted|offer|offers|deal|deals)\b/i.test(text)) {
     args.onSale = true;
   }
-  if (/\b(cheaper|cheapest|lowest\s+price|sasta)\b/i.test(text)) {
+  if (/\b(cheaper|cheapest|lowest\s+price|most\s+affordable|sasta|sabse\s+sasta)\b/i.test(text)) {
     args.sort = 'price-asc';
+    if (/\b(cheapest|lowest\s+price|most\s+affordable|sabse\s+sasta)\b/i.test(text)) {
+      args.limit = 1;
+    }
+  } else if (/\b(expensive|highest[\s-]+priced?|most\s+expensive|costly|costliest|sabse\s+mehenga|mehenga|mahanga|sabse\s+mahanga|sabse\s+costly)\b/i.test(text)) {
+    args.sort = 'price-desc';
+    args.limit = 1;
   } else if (/\b(best[\s-]?sell|bestselling|trending|popular)\b/i.test(text)) {
     args.sort = 'bestsellers';
   }
@@ -120,7 +135,12 @@ function buildFallbackSearchArgs(message = '', history = []) {
     'less', 'than', 'within', 'budget', 'price', 'rs', 'inr', 'cheaper', 'cheapest',
     'ones', 'one', 'please', 'tell', 'about', 'sale', 'discounted', 'bestselling',
     'bestseller', 'bestsellers', 'trending', 'popular', 'my', 'ke', 'andar', 'koi',
-    'bdiya', 'si', 'dikha', 'dikhao', 'batao', 'chahiye', 'need', 'looking', 'similar',
+    'bdiya', 'si', 'dikha', 'dikhao', 'dikhaiye', 'bta', 'btao', 'batao', 'chahiye',
+    'chaiye', 'need', 'looking', 'similar', 'dio', 'de', 'usme', 'isme', 'jitni',
+    'jitne', 'saari', 'sab', 'mai', 'main', 'btata', 'bata', 'hu', 'hoon', 'fir',
+    'phir', 'mujhe', 'kaunsi', 'kaunsa', 'bss', 'bas', 'abhi', 'liye', 'toh', 'hai',
+    'hain', 'yrr', 'yaar', 'all', 'only', 'just', 'expensive', 'highest', 'priced',
+    'costly', 'costliest', 'mehenga', 'mahanga', 'sabse', 'affordable', 'lowest', 'we',
   ]);
 
   const cleanedTokens = text
@@ -180,12 +200,51 @@ function sanitizeToolResultForAI(result) {
         ...result.data,
         products: result.data.products
           .slice(0, 8)
-          .map(({ image: _i, imageUrl: _iu, productUrl: _pu, url: _u, ...rest }) => rest),
+          .map(({ id: _id, image: _i, imageUrl: _iu, productUrl: _pu, url: _u, ...rest }) => rest),
       },
     };
   }
   const { image: _i, imageUrl: _iu, productUrl: _pu, url: _u, ...restData } = result.data;
   return { ...result, data: restData };
+}
+
+/**
+ * Ensure the assistant's text response never contradicts structured product results.
+ */
+export function reconcileProductSearchResponse(content, products, language = 'en') {
+  const text = String(content || '').trim();
+  const note =
+    language === 'hi-en'
+      ? '\n\nAgar koi product out of stock hai, toh aap uske product page par jaakar "Notify me when available" form mein apna Email aur Mobile number daal sakte hain taaki stock aane par aapko alert mil jaye.'
+      : '\n\nIf a product is out of stock, you can open its product page and fill out the "Notify me when available" form (with your Email and Mobile) to get notified when it is back in stock.';
+
+  if (!Array.isArray(products) || products.length === 0) {
+    if (
+      /(?:out\s+of\s+stock|stock\s+mein\s+nahi)/i.test(text) &&
+      !/notify\s+me|product\s+page|form\s+(?:mein|me|fill)/i.test(text)
+    ) {
+      return `${content}${note}`;
+    }
+    return content;
+  }
+
+  const falseEmptyPattern = /(?:koi\s+(?:bhi\s+)?products?\s+(?:available\s+)?(?:nahi|nhi)|products?\s+(?:available\s+)?(?:nahi|nhi)\s+h(?:ai|ain)?|no\s+products?\s+(?:found|available)|couldn'?t\s+find\s+any\s+products?|could\s+not\s+find\s+any\s+products?|category\s+(?:is\s+)?empty)/i;
+  const hasOutOfStock = products.some((p) => p?.inStock === false);
+  let resolved = content;
+  if (!text || falseEmptyPattern.test(text)) {
+    const count = products.length;
+    if (language === 'hi-en') {
+      resolved = `Maine aapke liye ${count} product${count === 1 ? '' : 's'} dhoondh liye hain! Neeche diye gaye product cards dekhein:`;
+    } else {
+      resolved = `I found ${count} product${count === 1 ? '' : 's'} for you! Please check the product cards below:`;
+    }
+  }
+
+  if (hasOutOfStock && !/notify\s+me|restock|back\s+in\s+stock|out[\s-]+of[\s-]+stock\s+form/i.test(resolved)) {
+    resolved = `${resolved}${note}`;
+  }
+
+  return resolved;
 }
 
 export class ChatService {
@@ -197,6 +256,18 @@ export class ChatService {
     this.providerFactory = providerFactory;
     this.executor = executor;
     this.limiter = limiter;
+  }
+
+  async _isMessageInScope(message, history) {
+    if (isInFabuniqoScope(message, history, { storeCapabilities: env.STORE_CAPABILITIES })) return true;
+    if (isExplicitlyOutOfScope(message)) return false;
+    try {
+      const lookup = await ecommerceService.resolveCategory(message);
+      if (lookup?.resolved || lookup?.ambiguous) return true;
+    } catch {
+      // Ignore category lookup errors during scope check
+    }
+    return false;
   }
 
   async _getRuntimeConfig() {
@@ -230,7 +301,7 @@ export class ChatService {
   _buildMessages(systemPrompt, history, userMessage, language = SUPPORTED_LANGUAGES.EN) {
     const languageDirective =
       language === SUPPORTED_LANGUAGES.HI_EN
-        ? 'LANGUAGE RULE: Respond strictly in Roman Hinglish (Hindi written using English/Latin letters only, e.g., "Namaste! Main aapki kaise madad kar sakta hoon?"). NEVER use Hindi Devanagari script.'
+        ? 'LANGUAGE RULE: Respond strictly in Roman Hinglish (Hindi written using English/Latin letters only, e.g., "Namaste! Main aapki kaise madad kar sakta hoon?"). NEVER use Hindi Devanagari script. Even if a tool returns AUTH_REQUIRED or an error, always reply in Roman Hinglish.'
         : 'LANGUAGE RULE: Respond strictly in clear, natural English.';
 
     const msgs = [{ role: 'system', content: `${systemPrompt}\n\n${languageDirective}` }];
@@ -278,6 +349,35 @@ export class ChatService {
       const activeLanguage = conversation.language || language || SUPPORTED_LANGUAGES.EN;
       const historyStart = Date.now();
       const history = await getRecentHistory(conversation.conversationId);
+
+      if (!(await this._isMessageInScope(message, history))) {
+        const refusal = getOutOfScopeMessage(activeLanguage);
+        const latencyMs = Date.now() - startTime;
+        await persistConversationTurn({
+          conversationId: conversation.conversationId,
+          requestId,
+          userContent: message,
+          assistantContent: refusal,
+          products: [],
+          provider: env.AI_PROVIDER,
+          model: 'scope_guard',
+          latencyMs,
+          customerRefId: customerDoc?._id || null,
+        });
+        return {
+          conversationId: conversation.conversationId,
+          requestId,
+          language: activeLanguage,
+          message: { role: 'assistant', content: refusal },
+          products: [],
+          orders: [],
+          provider: env.AI_PROVIDER,
+          model: 'scope_guard',
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          toolCallsCount: 0,
+          latencyMs,
+        };
+      }
       logger.info(
         {
           stage: 'conversation_history_retrieved',
@@ -360,6 +460,33 @@ export class ChatService {
         totalUsage.totalTokens += aiResponse.usage?.totalTokens || 0;
 
         if (!hasToolCalls) {
+          const mandatoryAccountTool = detectMandatoryAccountTool(message);
+          if (round === 0 && toolCallsCount === 0 && mandatoryAccountTool) {
+            const syntheticId = `call_mandatory_${crypto.randomUUID()}`;
+            const forcedResult = await this.executor.execute({
+              toolName: mandatoryAccountTool,
+              rawArguments: {},
+              authContext,
+              conversationId: conversation.conversationId,
+              requestId,
+              language: activeLanguage,
+              signal,
+            });
+            toolCallsCount += 1;
+            workingMessages.push({
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: syntheticId, name: mandatoryAccountTool, arguments: {} }],
+            });
+            workingMessages.push({
+              role: 'tool',
+              toolCallId: syntheticId,
+              name: mandatoryAccountTool,
+              content: JSON.stringify(sanitizeToolResultForAI(forcedResult)),
+            });
+            continue;
+          }
+
           if (
             round === 0 &&
             toolCallsCount === 0 &&
@@ -479,6 +606,7 @@ export class ChatService {
       const dbStart = Date.now();
       const products = Array.from(collectedProducts.values());
       const orders = Array.from(collectedOrders.values());
+      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage);
 
       await persistConversationTurn({
         conversationId: conversation.conversationId,
@@ -583,6 +711,35 @@ export class ChatService {
       });
 
       const history = await getRecentHistory(activeConversationId);
+
+      if (!(await this._isMessageInScope(message, history))) {
+        const refusal = getOutOfScopeMessage(activeLanguage);
+        const latencyMs = Date.now() - startTime;
+        onEvent(SSE_EVENTS.CONTENT, { delta: refusal });
+        await persistConversationTurn({
+          conversationId: activeConversationId,
+          requestId,
+          userContent: message,
+          assistantContent: refusal,
+          products: [],
+          provider: env.AI_PROVIDER,
+          model: 'scope_guard',
+          latencyMs,
+          customerRefId: customerDoc?._id || null,
+        });
+        onEvent(SSE_EVENTS.MESSAGE_END, {
+          conversationId: activeConversationId,
+          requestId,
+          provider: env.AI_PROVIDER,
+          model: 'scope_guard',
+          products: [],
+          orders: [],
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          toolCallsCount: 0,
+          latencyMs,
+        });
+        return;
+      }
       const { provider, systemPrompt, temperature } = await this._getRuntimeConfig();
       activeProviderName = provider.name;
       activeModel = provider.defaultModel;
@@ -668,6 +825,33 @@ export class ChatService {
         if (signal?.aborted) break;
 
         if (roundToolCalls.length === 0) {
+          const mandatoryAccountTool = detectMandatoryAccountTool(message);
+          if (round === 0 && toolCallsCount === 0 && mandatoryAccountTool) {
+            const syntheticId = `call_mandatory_${crypto.randomUUID()}`;
+            const forcedResult = await this.executor.execute({
+              toolName: mandatoryAccountTool,
+              rawArguments: {},
+              authContext,
+              conversationId: conversation.conversationId,
+              requestId,
+              language: activeLanguage,
+              signal,
+            });
+            toolCallsCount += 1;
+            workingMessages.push({
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: syntheticId, name: mandatoryAccountTool, arguments: {} }],
+            });
+            workingMessages.push({
+              role: 'tool',
+              toolCallId: syntheticId,
+              name: mandatoryAccountTool,
+              content: JSON.stringify(sanitizeToolResultForAI(forcedResult)),
+            });
+            continue;
+          }
+
           if (
             round === 0 &&
             toolCallsCount === 0 &&
@@ -799,6 +983,7 @@ export class ChatService {
 
       const products = Array.from(streamProducts.values());
       const orders = Array.from(streamOrders.values());
+      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage);
 
       await persistConversationTurn({
         conversationId: activeConversationId,

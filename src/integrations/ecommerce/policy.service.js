@@ -20,6 +20,8 @@ const POLICY_ALIASES = {
   delivery: "shipping-policy",
   contact: "contact",
   faq: "faq",
+  referral: "referral-policy",
+  "referral-policy": "referral-policy",
 };
 
 function normalize(value = "") {
@@ -71,9 +73,77 @@ export class PolicyService {
     return module.policiesData;
   }
 
+  async discoverMatchingRoutePage(query = "") {
+    const tokens = normalize(query)
+      .split(" ")
+      .filter((t) => t.length >= 4);
+    if (tokens.length === 0) return null;
+
+    const routesDir = path.resolve(path.dirname(this.resolveSourcePath()), "../routes");
+    const entries = await fs.readdir(routesDir).catch(() => []);
+    const jsxFiles = entries.filter(
+      (f) => f.endsWith(".jsx") && !/^(router|Layout|Home|NotFound|Contact|.*Policy.*|.*Terms.*|.*Privacy.*|.*Return.*|.*Refund.*|.*Shipping.*)/i.test(f)
+    );
+
+    for (const file of jsxFiles) {
+      const base = normalize(file.replace(/\.jsx$/i, ""));
+      if (!tokens.some((t) => base.includes(t) || t.includes(base))) continue;
+
+      const filePath = path.join(routesDir, file);
+      const content = await fs.readFile(filePath, "utf8").catch(() => "");
+      if (!content) continue;
+
+      const routeSlug = file.replace(/\.jsx$/i, "").replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+      const h1Match = content.match(/<h1[^>]*>([^<]+)<\/h1>/i);
+      const title = h1Match ? h1Match[1].trim() : file.replace(/\.jsx$/i, "");
+
+      const schemaMatch = content.match(/z\.object\(\{([\s\S]*?)\n\}\)/);
+      const formFields = [];
+      if (schemaMatch) {
+        const fieldMatches = schemaMatch[1].matchAll(/^\s*([a-zA-Z0-9_]+)\s*:/gm);
+        for (const m of fieldMatches) {
+          formFields.push(m[1]);
+        }
+      }
+
+      return {
+        route: `/${routeSlug}`,
+        title,
+        isInquiryForm: /<form\b|useForm\(|handleSubmit/i.test(content),
+        formFields,
+      };
+    }
+    return null;
+  }
+
   async getStorePolicy({ policyType, query = "" } = {}) {
-    const policies = await this.loadPolicies();
     const requested = POLICY_ALIASES[normalize(policyType)] || normalize(policyType) || inferPolicyType(query);
+    const standardPolicies = new Set([
+      "return-refund",
+      "order-cancellation",
+      "shipping-policy",
+      "privacy-policy",
+      "contact",
+      "faq",
+    ]);
+
+    if (query && !standardPolicies.has(requested)) {
+      const matchedPage = await this.discoverMatchingRoutePage(query);
+      if (matchedPage) {
+        return {
+          policyType: matchedPage.route.replace(/^\//, ""),
+          found: true,
+          route: matchedPage.route,
+          title: matchedPage.title,
+          isInquiryForm: matchedPage.isInquiryForm,
+          formFields: matchedPage.formFields,
+          message: `Found website page "${matchedPage.title}" at route ${matchedPage.route}${matchedPage.isInquiryForm ? " with an inquiry form" : ""}.`,
+          sections: [],
+        };
+      }
+    }
+
+    const policies = await this.loadPolicies();
 
     if (requested === "faq") {
       return {

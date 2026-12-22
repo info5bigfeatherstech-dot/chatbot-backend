@@ -136,6 +136,7 @@ export class OllamaProvider extends AIProvider {
 
     const options = {
       num_predict: typeof maxTokens === 'number' ? maxTokens : this.numPredict,
+      num_ctx: 8192,
     };
     if (typeof temperature === 'number') options.temperature = temperature;
     payload.options = options;
@@ -173,7 +174,10 @@ export class OllamaProvider extends AIProvider {
       });
     }
     const status = err?.response?.status || 502;
-    const message = err?.response?.data?.error || err?.message || 'Ollama request failed';
+    const detail =
+      err?.response?.data?.error ||
+      (typeof err?.response?.data === 'string' ? err.response.data : null);
+    const message = detail || err?.message || 'Ollama request failed';
     throw new ExternalServiceError(`Ollama error: ${message}`, status >= 500 ? 502 : status, {
       provider: this.name,
     });
@@ -214,6 +218,15 @@ export class OllamaProvider extends AIProvider {
         finishReason: toolCalls.length > 0 ? 'tool_calls' : data.done_reason || 'stop',
       };
     } catch (err) {
+      if (err?.response?.data && typeof err.response.data.on === 'function') {
+        try {
+          const chunks = [];
+          for await (const c of err.response.data) chunks.push(Buffer.from(c));
+          err.response.data = Buffer.concat(chunks).toString('utf8');
+        } catch {
+          // ignore
+        }
+      }
       this._handleAxiosError(err, signal);
     }
   }
@@ -236,6 +249,15 @@ export class OllamaProvider extends AIProvider {
         responseType: 'stream',
       });
     } catch (err) {
+      if (err?.response?.data && typeof err.response.data.on === 'function') {
+        try {
+          const chunks = [];
+          for await (const c of err.response.data) chunks.push(Buffer.from(c));
+          err.response.data = Buffer.concat(chunks).toString('utf8');
+        } catch {
+          // ignore
+        }
+      }
       this._handleAxiosError(err, signal);
     }
 

@@ -116,6 +116,7 @@ const envSchema = z
       .max(120000)
       .default(15000),
     ECOMMERCE_API_KEY: z.string().optional().default(""),
+    STORE_CAPABILITIES: z.string().optional().default(""),
     POLICY_SOURCE_PATH: z
       .string()
       .optional()

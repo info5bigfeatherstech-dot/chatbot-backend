@@ -41,14 +41,33 @@ function extractFirstImage(raw = {}) {
 }
 
 function normalizeProduct(raw = {}) {
-  const firstVariant = Array.isArray(raw.variants) ? raw.variants[0] : null;
+  const variants = Array.isArray(raw.variants) ? raw.variants : [];
+  const activeVariants = variants.filter((v) => v?.isActive !== false);
+  const effectiveVariants = activeVariants.length > 0 ? activeVariants : variants;
+  const firstVariant = effectiveVariants[0] || null;
   const stockQuantity = extractVariantStock(raw);
+  const variantPrices = effectiveVariants
+    .map((v) => v?.finalPrice ?? v?.price?.current ?? v?.price?.sale ?? v?.price?.base ?? null)
+    .filter((p) => typeof p === "number" && Number.isFinite(p));
   const price =
     raw.minPrice ??
+    (variantPrices.length > 0 ? Math.min(...variantPrices) : null) ??
     firstVariant?.finalPrice ??
     firstVariant?.price?.current ??
     raw.price ??
     null;
+  const minPrice =
+    variantPrices.length > 0
+      ? Math.min(...variantPrices)
+      : typeof raw.minPrice === "number"
+        ? raw.minPrice
+        : price;
+  const maxPrice =
+    variantPrices.length > 0
+      ? Math.max(...variantPrices)
+      : typeof raw.maxPrice === "number"
+        ? raw.maxPrice
+        : price;
   const rawOriginal =
     firstVariant?.price?.base ??
     raw.originalPrice ??
@@ -75,6 +94,8 @@ function normalizeProduct(raw = {}) {
     name: raw.name || raw.title || "",
     description: raw.description || "",
     price,
+    minPrice,
+    maxPrice,
     originalPrice,
     discountPercentage,
     currency: raw.currency || "INR",
@@ -160,6 +181,10 @@ function normalizeOrder(raw = {}) {
     orderNumber,
     status: raw.orderStatus || raw.status || "unknown",
     total: raw.totalAmount ?? raw.total ?? raw.grandTotal ?? null,
+    paymentStatus: raw.paymentStatus || raw.payment?.status || null,
+    paymentMethod: raw.paymentMethod || raw.payment?.method || null,
+    paidAmount: raw.paidAmount ?? raw.payment?.paidAmount ?? null,
+    balanceDue: raw.balanceDue ?? raw.dueAmount ?? raw.remainingAmount ?? raw.payment?.dueAmount ?? null,
     currency: raw.currency || "INR",
     createdAt: raw.createdAt || null,
     orderUrl: "/account/orders",
@@ -256,10 +281,26 @@ function flattenCategories(rawCategories = [], parentInfo = null) {
   return result;
 }
 
+function levenshteinDistance(a = "", b = "") {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let curr = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
 function matchCategoryDynamically(categoryInput, categories = []) {
   const rawNeedle = String(categoryInput || "").trim();
   if (!rawNeedle || !Array.isArray(categories) || categories.length === 0) {
-    return null;
+    return { resolved: null, ambiguous: false, candidates: [] };
   }
 
   const lowerNeedle = rawNeedle.toLowerCase();
@@ -267,13 +308,13 @@ function matchCategoryDynamically(categoryInput, categories = []) {
 
   // 1. Exact ID match
   const byId = categories.find((c) => c.id.toLowerCase() === lowerNeedle);
-  if (byId) return byId;
+  if (byId) return { resolved: byId, ambiguous: false, candidates: [] };
 
   // 2. Exact slug match
   const bySlug = categories.find(
     (c) => c.slug && c.slug.toLowerCase() === lowerNeedle,
   );
-  if (bySlug) return bySlug;
+  if (bySlug) return { resolved: bySlug, ambiguous: false, candidates: [] };
 
   // 3. Exact or normalized name/slug match
   const byNormalizedExact = categories.find(
@@ -281,50 +322,166 @@ function matchCategoryDynamically(categoryInput, categories = []) {
       normalizeCategoryToken(c.name) === normalizedNeedle ||
       normalizeCategoryToken(c.slug) === normalizedNeedle,
   );
-  if (byNormalizedExact) return byNormalizedExact;
+  if (byNormalizedExact) {
+    return { resolved: byNormalizedExact, ambiguous: false, candidates: [] };
+  }
 
-  // 4. Token overlap / partial match across live category name and slug
+  // 4. Token overlap, partial, and typo-tolerant match across live category name and slug
   const needleTokens = normalizedNeedle
     .split(" ")
     .filter((t) => t.length >= 3 && t !== "and" && t !== "for" && t !== "with");
-  let bestMatch = null;
-  let bestScore = 0;
+  const scored = [];
 
   for (const cat of categories) {
     const catNameNorm = normalizeCategoryToken(cat.name);
     const catSlugNorm = normalizeCategoryToken(cat.slug);
     const catHay = `${catNameNorm} ${catSlugNorm}`.trim();
+    const catTokens = Array.from(new Set(catHay.split(" ").filter(Boolean)));
 
     if (catNameNorm.includes(normalizedNeedle) || catSlugNorm.includes(normalizedNeedle)) {
-      const score = 100 + normalizedNeedle.length;
-      if (score > bestScore) {
-        bestScore = score;
-        bestMatch = cat;
-      }
+      scored.push({ cat, score: 100 + normalizedNeedle.length });
       continue;
     }
 
     if (needleTokens.length > 0) {
-      const catTokens = new Set(catHay.split(" ").filter(Boolean));
-      const matchedTokens = needleTokens.filter(
-        (t) => catTokens.has(t),
-      );
-      if (matchedTokens.length > 0) {
-        const score = matchedTokens.length * 10 - Math.abs(catTokens.size - needleTokens.length);
-        if (score > bestScore) {
-          bestScore = score;
-          bestMatch = cat;
+      let tokenMatches = 0;
+      for (const nt of needleTokens) {
+        if (catTokens.includes(nt)) {
+          tokenMatches += 1;
+        } else if (
+          nt.length >= 5 &&
+          catTokens.some((ct) => ct.length >= 5 && levenshteinDistance(nt, ct) <= 2)
+        ) {
+          tokenMatches += 0.8;
         }
+      }
+      if (tokenMatches > 0) {
+        const score = tokenMatches * 10 - Math.abs(catTokens.length - needleTokens.length);
+        scored.push({ cat, score });
       }
     }
   }
 
-  return bestMatch;
+  if (scored.length === 0) {
+    return { resolved: null, ambiguous: false, candidates: [] };
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const topScore = scored[0].score;
+  const topMatches = scored.filter((s) => Math.abs(s.score - topScore) < 0.01);
+
+  if (topMatches.length > 1) {
+    return {
+      resolved: null,
+      ambiguous: true,
+      candidates: topMatches.map((m) => m.cat),
+    };
+  }
+
+  return { resolved: scored[0].cat, ambiguous: false, candidates: [] };
 }
 
 export class EcommerceService {
   constructor(client = ecommerceClient) {
     this.client = client;
+  }
+
+  async getMyCart(authContext = {}, options = {}) {
+    const raw = await this.client.request({
+      method: "GET",
+      url: ECOMMERCE_ENDPOINTS.GET_MY_CART,
+      customerToken: authContext?.customerToken || null,
+      customerCookie: authContext?.customerCookie || null,
+      signal: options.signal,
+    });
+    const cart = raw?.cart || raw?.data || raw || {};
+    const rawItems = Array.isArray(cart.items) ? cart.items : Array.isArray(cart) ? cart : [];
+    const items = rawItems.map((item) => {
+      const product = item?.productId && typeof item.productId === "object" ? item.productId : item?.product || {};
+      return {
+        name: item?.name || item?.title || product?.name || product?.title || "Product",
+        productCode: item?.productCode || product?.productCode || item?.sku || null,
+        quantity: Number(item?.quantity ?? 1),
+        price: item?.price ?? item?.unitPrice ?? item?.finalPrice ?? product?.price ?? null,
+        total: item?.total ?? item?.subtotal ?? null,
+      };
+    });
+    return {
+      data: {
+        items,
+        itemCount: items.reduce((sum, i) => sum + (i.quantity || 1), 0),
+        subtotal: cart?.subtotal ?? cart?.subTotal ?? null,
+        total: cart?.total ?? cart?.totalAmount ?? cart?.grandTotal ?? null,
+      },
+      cacheHit: false,
+    };
+  }
+
+  async getMyWishlist(authContext = {}, options = {}) {
+    const raw = await this.client.request({
+      method: "GET",
+      url: ECOMMERCE_ENDPOINTS.GET_MY_WISHLIST,
+      customerToken: authContext?.customerToken || null,
+      customerCookie: authContext?.customerCookie || null,
+      signal: options.signal,
+    });
+    const wishlist = raw?.wishlist || raw?.data || raw || {};
+    const rawItems = Array.isArray(wishlist.items)
+      ? wishlist.items
+      : Array.isArray(wishlist.products)
+        ? wishlist.products
+        : Array.isArray(wishlist)
+          ? wishlist
+          : [];
+    const items = rawItems.map((item) => {
+      const product = item?.productId && typeof item.productId === "object" ? item.productId : item?.product || item || {};
+      return {
+        name: item?.name || item?.title || product?.name || product?.title || "Product",
+        productCode: item?.productCode || product?.productCode || item?.sku || null,
+        price: item?.price ?? item?.finalPrice ?? product?.minPrice ?? product?.price ?? null,
+        inStock: typeof item?.inStock === "boolean" ? item.inStock : product?.inStock ?? true,
+      };
+    });
+    return {
+      data: {
+        items,
+        itemCount: items.length,
+      },
+      cacheHit: false,
+    };
+  }
+
+  async getMyReferral(authContext = {}, options = {}) {
+    const [raw, settingsRaw, policyRaw] = await Promise.all([
+      this.client.request({
+        method: "GET",
+        url: ECOMMERCE_ENDPOINTS.GET_MY_REFERRAL,
+        customerToken: authContext?.customerToken || null,
+        customerCookie: authContext?.customerCookie || null,
+        signal: options.signal,
+      }),
+      this.client
+        .request({
+          method: "GET",
+          url: ECOMMERCE_ENDPOINTS.GET_REFERRAL_SETTINGS,
+          customerToken: authContext?.customerToken || null,
+          customerCookie: authContext?.customerCookie || null,
+          signal: options.signal,
+        })
+        .catch(() => null),
+      policyService.getStorePolicy({ policyType: "referral-policy" }).catch(() => null),
+    ]);
+    const referralData = raw?.referral || raw?.data || raw || {};
+    const settings = settingsRaw?.settings || settingsRaw?.data || settingsRaw || null;
+    const policyRules = policyRaw?.sections?.map((s) => s.content).filter(Boolean).join("\n") || null;
+    return {
+      data: {
+        ...referralData,
+        ...(settings ? { referralRulesAndSettings: settings } : {}),
+        ...(policyRules ? { referralCodeRules: policyRules } : {}),
+      },
+      cacheHit: false,
+    };
   }
 
   async getStorePolicy(args = {}, options = {}) {
@@ -378,12 +535,12 @@ export class EcommerceService {
 
   async resolveCategory(categoryInput, options = {}) {
     if (!categoryInput || !String(categoryInput).trim()) {
-      return { resolved: null, categories: [] };
+      return { resolved: null, ambiguous: false, candidates: [], categories: [] };
     }
     const { data } = await this.getCategories(options);
     const categories = data?.categories || [];
-    const resolved = matchCategoryDynamically(categoryInput, categories);
-    return { resolved, categories };
+    const match = matchCategoryDynamically(categoryInput, categories);
+    return { ...match, categories };
   }
 
   async searchProducts(
@@ -586,11 +743,12 @@ export class EcommerceService {
     // Fetch remaining pages when listing sale/all products with server-side pagination
     let currentPage = page;
     let hasNext = Boolean(raw?.pagination?.hasNextPage);
+    const isPriceSort = sort === "price-asc" || sort === "price-desc";
     while (
       useListEndpoint &&
       hasNext &&
-      (effectiveOnSale || allRawItems.length < limit) &&
-      currentPage < page + 4
+      (effectiveOnSale || isPriceSort || allRawItems.length < limit) &&
+      currentPage < page + (isPriceSort ? 9 : 4)
     ) {
       currentPage += 1;
       const nextRaw = await fetchPage(currentPage);
@@ -664,18 +822,25 @@ export class EcommerceService {
     }
 
     if (sort === "price-asc") {
-      items.sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
+      items.sort((a, b) => (a.minPrice ?? a.price ?? Infinity) - (b.minPrice ?? b.price ?? Infinity));
     } else if (sort === "price-desc") {
-      items.sort((a, b) => (b.price ?? -Infinity) - (a.price ?? -Infinity));
+      items.sort((a, b) => (b.maxPrice ?? b.price ?? -Infinity) - (a.maxPrice ?? a.price ?? -Infinity));
+      items = items.map((p) =>
+        typeof p.maxPrice === "number" && (p.price == null || p.maxPrice > p.price)
+          ? { ...p, price: p.maxPrice }
+          : p,
+      );
     } else if (sort === "discount-desc") {
       items.sort(
         (a, b) => (b.discountPercentage ?? 0) - (a.discountPercentage ?? 0),
       );
     }
 
-    const compactItems = items.slice(0, 50).map((p) => ({
+    const maxReturn = Math.min(Number(limit) || 20, 50);
+    const compactItems = items.slice(0, maxReturn).map((p) => ({
       id: p.id,
       name: p.name,
+      productCode: p.productCode || p.sku || null,
       price: p.price,
       originalPrice: p.originalPrice,
       discountPercentage: p.discountPercentage,
@@ -810,7 +975,9 @@ export class EcommerceService {
       .filter((o) => {
         const ownerId = o.customerId || o.userId || o.customer;
         return (
-          !ownerId || String(ownerId) === String(authContext.externalCustomerId)
+          !authContext.externalCustomerId ||
+          !ownerId ||
+          String(ownerId) === String(authContext.externalCustomerId)
         );
       })
       .map(normalizeOrder);
@@ -865,7 +1032,11 @@ export class EcommerceService {
 
     const orderRaw = raw?.order || raw?.data || raw || {};
     const ownerId = orderRaw.customerId || orderRaw.userId || orderRaw.customer;
-    if (ownerId && String(ownerId) !== String(authContext.externalCustomerId)) {
+    if (
+      authContext.externalCustomerId &&
+      ownerId &&
+      String(ownerId) !== String(authContext.externalCustomerId)
+    ) {
       const err = new ForbiddenError(
         "Order does not belong to the authenticated customer",
       );
@@ -892,7 +1063,11 @@ export class EcommerceService {
 
     const tracking = raw?.tracking || raw?.data || raw || {};
     const ownerId = tracking.customerId || tracking.userId;
-    if (ownerId && String(ownerId) !== String(authContext.externalCustomerId)) {
+    if (
+      authContext.externalCustomerId &&
+      ownerId &&
+      String(ownerId) !== String(authContext.externalCustomerId)
+    ) {
       const err = new ForbiddenError(
         "Shipment tracking does not belong to the authenticated customer",
       );
@@ -1068,9 +1243,22 @@ export class EcommerceService {
   async getDefaultAddress(authContext, options = {}) {
     const res = await this.getMyAddresses(authContext, options);
     const defaultAddress = res.data.defaultAddress;
+    const pincode = String(
+      defaultAddress?.pincode || defaultAddress?.postalCode || defaultAddress?.zipCode || "",
+    ).trim();
+    let deliveryEstimate = null;
+    if (/^\d{6}$/.test(pincode)) {
+      try {
+        const deliveryRes = await this.checkDeliveryAvailability({ pincode }, authContext, options);
+        deliveryEstimate = deliveryRes?.data || null;
+      } catch {
+        // Non-fatal: still return the default address even if delivery estimate lookup fails
+      }
+    }
     return {
       data: {
         defaultAddress,
+        ...(deliveryEstimate ? { deliveryEstimate } : {}),
         ...(!defaultAddress
           ? { message: "No default saved address is currently set." }
           : {}),

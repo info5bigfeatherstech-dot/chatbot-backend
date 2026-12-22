@@ -96,7 +96,11 @@ export class ToolExecutor {
     }
 
     const requiresAuth = dbConfig?.requiresAuth ?? tool.requiresAuth;
-    if (requiresAuth && (!authContext?.isAuthenticated || !authContext?.externalCustomerId)) {
+    const hasAuthCredentials =
+      Boolean(authContext?.isAuthenticated && authContext?.externalCustomerId) ||
+      Boolean(authContext?.customerToken) ||
+      Boolean(authContext?.customerCookie);
+    if (requiresAuth && !hasAuthCredentials) {
       const durationMs = Date.now() - start;
       await this._logExecution({
         conversationId,

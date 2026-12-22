@@ -2,10 +2,8 @@ import { SUPPORTED_LANGUAGES } from '../constants/index.js';
 
 const MESSAGES = {
   welcome: {
-    [SUPPORTED_LANGUAGES.EN]:
-      'Hi! Welcome! How can I help you today? Ask me about products, prices, or your orders.',
-    [SUPPORTED_LANGUAGES.HI_EN]:
-      'Namaste! Swagat hai! Main aapki kaise madad kar sakta hoon? Aap mujhse products, prices ya apne orders ke baare mein pooch sakte hain.',
+    [SUPPORTED_LANGUAGES.EN]: 'Hi! How can I help you today?',
+    [SUPPORTED_LANGUAGES.HI_EN]: 'Namaste! Main aapki kaise madad kar sakta hoon?',
   },
   languageRequired: {
     [SUPPORTED_LANGUAGES.EN]: 'Please select a valid language (en or hi-en) before starting the chat.',
@@ -17,6 +15,12 @@ const MESSAGES = {
       'Authentication is required to access your profile, saved addresses, orders, or shipment details. Please sign in to continue.',
     [SUPPORTED_LANGUAGES.HI_EN]:
       'Apni profile, saved addresses, orders ya shipment ki jaankari dekhne ke liye kripya pehle sign in karein.',
+  },
+  outOfScope: {
+    [SUPPORTED_LANGUAGES.EN]:
+      "I'm ShopMate, Fabuniqo's shopping assistant. I can only help with Fabuniqo products, categories, orders, delivery, payments, returns, and your account. How can I assist you with Fabuniqo today?",
+    [SUPPORTED_LANGUAGES.HI_EN]:
+      'Main ShopMate hoon, Fabuniqo ka shopping assistant. Main sirf Fabuniqo ke products, categories, orders, delivery, payments, returns aur aapke account se judi madad kar sakta hoon. Aaj main aapki kya madad kar sakta hoon?',
   },
   errors: {
     VALIDATION_ERROR: {
@@ -72,6 +76,11 @@ export function getLanguageRequiredMessage(language) {
 export function getAuthRequiredToolMessage(language) {
   const lang = normalizeLanguage(language);
   return MESSAGES.authRequiredForTool[lang];
+}
+
+export function getOutOfScopeMessage(language) {
+  const lang = normalizeLanguage(language);
+  return MESSAGES.outOfScope[lang];
 }
 
 export function getLocalizedErrorMessage(code, fallbackMessage, language) {

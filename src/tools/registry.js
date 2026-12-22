@@ -23,7 +23,7 @@ export function createDefaultTools(service = ecommerceService) {
     {
       name: TOOL_NAMES.GET_STORE_POLICY,
       description:
-        'Retrieve current policy or customer-support content published on the ecommerce website. Use for return, refund, cancellation, exchange, shipping/delivery, privacy, terms, contact, or FAQ questions.',
+        'Retrieve current policy, rules, or customer-support content published on the ecommerce website. Use for return, refund, cancellation, exchange, shipping/delivery, privacy, terms, contact, referral-policy/referral rules, or FAQ questions. Does not require login.',
       requiresAuth: false,
       schema: getStorePolicySchema,
       parameters: TOOL_JSON_SCHEMAS.getStorePolicy,
@@ -115,9 +115,36 @@ export function createDefaultTools(service = ecommerceService) {
       execute: (_args, authContext, options) => service.getMyAddresses(authContext, options),
     },
     {
+      name: TOOL_NAMES.GET_MY_CART,
+      description:
+        'Retrieve the authenticated customer shopping cart items, quantities, and totals.',
+      requiresAuth: true,
+      schema: getMyProfileSchema,
+      parameters: TOOL_JSON_SCHEMAS.getMyProfile,
+      execute: (_args, authContext, options) => service.getMyCart(authContext, options),
+    },
+    {
+      name: TOOL_NAMES.GET_MY_WISHLIST,
+      description:
+        'Retrieve the authenticated customer saved wishlist items.',
+      requiresAuth: true,
+      schema: getMyProfileSchema,
+      parameters: TOOL_JSON_SCHEMAS.getMyProfile,
+      execute: (_args, authContext, options) => service.getMyWishlist(authContext, options),
+    },
+    {
+      name: TOOL_NAMES.GET_MY_REFERRAL,
+      description:
+        'Retrieve the authenticated customer referral code, referral rewards, and referral status.',
+      requiresAuth: true,
+      schema: getMyProfileSchema,
+      parameters: TOOL_JSON_SCHEMAS.getMyProfile,
+      execute: (_args, authContext, options) => service.getMyReferral(authContext, options),
+    },
+    {
       name: TOOL_NAMES.GET_DEFAULT_ADDRESS,
       description:
-        'Retrieve the authenticated customer default saved delivery address. Use when asked specifically for the default address.',
+        'Retrieve the authenticated customer default saved delivery address (including pincode). Use when asked for the default address OR when the customer asks for delivery estimate/availability/charges without providing a pincode.',
       requiresAuth: true,
       schema: getDefaultAddressSchema,
       parameters: TOOL_JSON_SCHEMAS.getDefaultAddress,
