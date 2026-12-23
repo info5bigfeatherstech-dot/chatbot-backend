@@ -99,6 +99,9 @@ function detectMandatoryAccountTool(message = '') {
   const text = String(message || '').trim();
   if (/\bwishlist\b/i.test(text)) return 'getMyWishlist';
   if (/\bcart\b/i.test(text)) return 'getMyCart';
+  if (/\baddress(?:es)?\b/i.test(text) && !/\b(add|update|edit|delete|remove|change|modify)\b/i.test(text)) {
+    return 'getMyAddresses';
+  }
   return null;
 }
 
@@ -112,7 +115,7 @@ function buildFallbackSearchArgs(message = '', history = []) {
     args.maxPrice = Number(budgetMatch[1]);
   }
 
-  if (/\b(sale|discount|discounted|offer|offers|deal|deals)\b/i.test(text)) {
+  if (/\b(sale|discount|discounted|offer|offers|deal|deals|special|specials)\b/i.test(text)) {
     args.onSale = true;
   }
   if (/\b(cheaper|cheapest|lowest\s+price|most\s+affordable|sasta|sabse\s+sasta)\b/i.test(text)) {
@@ -211,7 +214,16 @@ function sanitizeToolResultForAI(result) {
 /**
  * Ensure the assistant's text response never contradicts structured product results.
  */
-export function reconcileProductSearchResponse(content, products, language = 'en') {
+export function reconcileProductSearchResponse(content, products, language = 'en', userMessage = '') {
+  if (
+    userMessage &&
+    /\b(change|edit|update|modify)\b.*\baddress\b|\baddress\b.*\b(change|edit|update|modify)\b/i.test(userMessage) &&
+    !/\border\b/i.test(userMessage)
+  ) {
+    return language === 'hi-en'
+      ? 'Apna saved address change karne ke liye, kripya apne Profile (/account/profile) par jayein aur wahan se apna address edit karein.'
+      : 'To change your saved address, please go to your Profile (/account/profile) and edit your address there.';
+  }
   const text = String(content || '').trim();
   const note =
     language === 'hi-en'
@@ -606,7 +618,7 @@ export class ChatService {
       const dbStart = Date.now();
       const products = Array.from(collectedProducts.values());
       const orders = Array.from(collectedOrders.values());
-      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage);
+      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage, message);
 
       await persistConversationTurn({
         conversationId: conversation.conversationId,
@@ -983,7 +995,7 @@ export class ChatService {
 
       const products = Array.from(streamProducts.values());
       const orders = Array.from(streamOrders.values());
-      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage);
+      finalContent = reconcileProductSearchResponse(finalContent, products, activeLanguage, message);
 
       await persistConversationTurn({
         conversationId: activeConversationId,

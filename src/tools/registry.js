@@ -10,6 +10,7 @@ import {
   getAvailableCouponsSchema,
   getMyProfileSchema,
   getMyAddressesSchema,
+  updateMyAddressSchema,
   getDefaultAddressSchema,
   getCategoriesSchema,
   getStorePolicySchema,

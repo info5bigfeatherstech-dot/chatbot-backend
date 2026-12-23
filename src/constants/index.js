@@ -39,6 +39,7 @@ export const TOOL_NAMES = Object.freeze({
   GET_MY_PROFILE: 'getMyProfile',
   GET_MY_ADDRESSES: 'getMyAddresses',
   GET_DEFAULT_ADDRESS: 'getDefaultAddress',
+  UPDATE_MY_ADDRESS: 'updateMyAddress',
   GET_MY_CART: 'getMyCart',
   GET_MY_WISHLIST: 'getMyWishlist',
   GET_MY_REFERRAL: 'getMyReferral',

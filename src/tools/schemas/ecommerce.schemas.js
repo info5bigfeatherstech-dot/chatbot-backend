@@ -245,4 +245,40 @@ export const TOOL_JSON_SCHEMAS = {
     },
     required: ['pincode'],
   },
+  updateMyAddress: {
+    type: 'object',
+    properties: {
+      addressId: { type: 'string', description: 'ID of the saved address to update.' },
+      houseNumber: { type: 'string', description: 'Updated house/flat number.' },
+      addressLine1: { type: 'string', description: 'Updated street / address line 1.' },
+      addressLine2: { type: 'string', description: 'Updated address line 2.' },
+      area: { type: 'string', description: 'Updated area / locality.' },
+      landmark: { type: 'string', description: 'Updated landmark.' },
+      city: { type: 'string', description: 'Updated city.' },
+      state: { type: 'string', description: 'Updated state.' },
+      pincode: { type: 'string', description: 'Updated 6-digit Indian pincode.' },
+      label: { type: 'string', description: 'Address label (e.g. Home, Work).' },
+      confirmed: {
+        type: 'boolean',
+        description: 'Must be true only after the customer explicitly confirms the summary of changes.',
+      },
+    },
+    required: ['addressId', 'confirmed'],
+  },
 };
+
+export const updateMyAddressSchema = z.object({
+  addressId: z.string().trim().min(1, 'Address ID is required'),
+  houseNumber: z.string().trim().optional(),
+  addressLine1: z.string().trim().optional(),
+  addressLine2: z.string().trim().optional(),
+  area: z.string().trim().optional(),
+  landmark: z.string().trim().optional(),
+  city: z.string().trim().optional(),
+  state: z.string().trim().optional(),
+  pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode must be a 6-digit number').optional(),
+  label: z.string().trim().optional(),
+  confirmed: z.literal(true, {
+    errorMap: () => ({ message: 'Customer confirmation is required before updating an address.' }),
+  }),
+});

@@ -1240,6 +1240,26 @@ export class EcommerceService {
     };
   }
 
+  async updateMyAddress(args = {}, authContext = {}, options = {}) {
+    const { addressId, confirmed: _confirmed, ...fields } = args;
+    const raw = await this.client.request({
+      method: "PUT",
+      url: ECOMMERCE_ENDPOINTS.UPDATE_MY_ADDRESS(addressId),
+      data: fields,
+      customerToken: authContext?.customerToken || null,
+      customerCookie: authContext?.customerCookie || null,
+      signal: options.signal,
+    });
+    const updated = normalizeAddress(raw?.address || raw?.data || raw);
+    return {
+      data: {
+        updated: true,
+        address: updated,
+      },
+      cacheHit: false,
+    };
+  }
+
   async getDefaultAddress(authContext, options = {}) {
     const res = await this.getMyAddresses(authContext, options);
     const defaultAddress = res.data.defaultAddress;

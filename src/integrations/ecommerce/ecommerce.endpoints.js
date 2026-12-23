@@ -24,6 +24,8 @@ export const ECOMMERCE_ENDPOINTS = Object.freeze({
   GET_AVAILABLE_COUPONS: "/coupons/available",
   GET_MY_PROFILE: "/auth/me",
   GET_MY_ADDRESSES: "/addresses",
+  UPDATE_MY_ADDRESS: (addressId) =>
+    `/addresses/${encodeURIComponent(String(addressId))}`,
   GET_MY_CART: "/cart",
   GET_MY_WISHLIST: "/wishlist",
   GET_MY_REFERRAL: "/referral/me",
