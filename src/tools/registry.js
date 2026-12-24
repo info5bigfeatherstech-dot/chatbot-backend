@@ -10,6 +10,7 @@ import {
   getAvailableCouponsSchema,
   getMyProfileSchema,
   getMyAddressesSchema,
+  getCartShippingQuoteSchema,
   updateMyAddressSchema,
   getDefaultAddressSchema,
   getCategoriesSchema,
@@ -123,6 +124,15 @@ export function createDefaultTools(service = ecommerceService) {
       schema: getMyProfileSchema,
       parameters: TOOL_JSON_SCHEMAS.getMyProfile,
       execute: (_args, authContext, options) => service.getMyCart(authContext, options),
+    },
+    {
+      name: TOOL_NAMES.GET_CART_SHIPPING_QUOTE,
+      description:
+        'Calculate exact shipping/delivery charges for the authenticated customer entire cart using POST /checkout/quote. Automatically uses the customer saved default address without asking for weight or dimensions.',
+      requiresAuth: true,
+      schema: getCartShippingQuoteSchema,
+      parameters: TOOL_JSON_SCHEMAS.getCartShippingQuote,
+      execute: (args, authContext, options) => service.getCartShippingQuote(args, authContext, options),
     },
     {
       name: TOOL_NAMES.GET_MY_WISHLIST,

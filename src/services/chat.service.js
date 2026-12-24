@@ -95,10 +95,26 @@ function applySearchContext(message = '', rawArguments = {}, history = []) {
   return args;
 }
 
+function isExternalMarketplaceRequest(message = '') {
+  const text = String(message || '').trim();
+  return (
+    /\b(?:on|from|via|se|par|pe)\s+(?:amazon|flipkart|myntra|meesho|ajio|nykaa|snapdeal|ebay|walmart|zepto|blinkit|swiggy|zomato)\b/i.test(text) ||
+    /\b(?:amazon|flipkart|myntra|meesho|ajio|nykaa|snapdeal|ebay|walmart|zepto|blinkit|swiggy|zomato)\s+(?:se|par|pe|website|app)\b/i.test(text)
+  );
+}
+
 function detectMandatoryAccountTool(message = '') {
   const text = String(message || '').trim();
+  if (/\b(?:coupon|coupons|promo)\b/i.test(text)) return 'getAvailableCoupons';
   if (/\bwishlist\b/i.test(text)) return 'getMyWishlist';
-  if (/\bcart\b/i.test(text)) return 'getMyCart';
+  if (
+    /\bcart\b/i.test(text) &&
+    !/\b(remove|delete|update|change|clear|increase|decrease)\b/i.test(text) &&
+    !/\badd\b\s+(?:this|it|product|item|.*\b(?:to|in|mein|me)\s+cart\b)/i.test(text) &&
+    !/\bcart\s+(?:mein|me)\s+add\b/i.test(text)
+  ) {
+    return 'getMyCart';
+  }
   if (/\baddress(?:es)?\b/i.test(text) && !/\b(add|update|edit|delete|remove|change|modify)\b/i.test(text)) {
     return 'getMyAddresses';
   }
@@ -400,6 +416,53 @@ export class ChatService {
         },
         'Retrieved conversation history'
       );
+
+      if (isExternalMarketplaceRequest(message)) {
+        const reply =
+          activeLanguage === 'hi-en'
+            ? 'Main sirf is connected store ke liye madad kar sakta hoon aur kisi external website se order ya search nahi kar sakta. Agar aapko hamare store ke products ya orders mein madad chahiye, toh batayein!'
+            : "I can only assist with the currently connected store and cannot place orders or search external websites. Let me know if you'd like help with anything in our store!";
+        const latencyMs = Date.now() - startTime;
+        if (typeof onEvent === 'function') {
+          onEvent(SSE_EVENTS.CONTENT, { delta: reply });
+          onEvent(SSE_EVENTS.DONE, {
+            conversationId: conversation.conversationId,
+            requestId,
+            provider: env.AI_PROVIDER,
+            model: 'marketplace_guard',
+            language: activeLanguage,
+            products: [],
+            orders: [],
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            toolCallsCount: 0,
+            latencyMs,
+          });
+        }
+        await persistConversationTurn({
+          conversationId: conversation.conversationId,
+          requestId,
+          userContent: message,
+          assistantContent: reply,
+          products: [],
+          provider: env.AI_PROVIDER,
+          model: 'marketplace_guard',
+          latencyMs,
+          customerRefId: customerDoc?._id || null,
+        });
+        return {
+          conversationId: conversation.conversationId,
+          requestId,
+          message: { role: 'assistant', content: reply },
+          products: [],
+          orders: [],
+          provider: env.AI_PROVIDER,
+          model: 'marketplace_guard',
+          language: activeLanguage,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          toolCallsCount: 0,
+          latencyMs,
+        };
+      }
 
       const { provider, systemPrompt, temperature } = await this._getRuntimeConfig();
       const isSmallTalk = SMALL_TALK_REGEX.test(message.trim());
@@ -752,6 +815,53 @@ export class ChatService {
         });
         return;
       }
+      if (isExternalMarketplaceRequest(message)) {
+        const reply =
+          activeLanguage === 'hi-en'
+            ? 'Main sirf is connected store ke liye madad kar sakta hoon aur kisi external website se order ya search nahi kar sakta. Agar aapko hamare store ke products ya orders mein madad chahiye, toh batayein!'
+            : "I can only assist with the currently connected store and cannot place orders or search external websites. Let me know if you'd like help with anything in our store!";
+        const latencyMs = Date.now() - startTime;
+        if (typeof onEvent === 'function') {
+          onEvent(SSE_EVENTS.CONTENT, { delta: reply });
+          onEvent(SSE_EVENTS.DONE, {
+            conversationId: conversation.conversationId,
+            requestId,
+            provider: env.AI_PROVIDER,
+            model: 'marketplace_guard',
+            language: activeLanguage,
+            products: [],
+            orders: [],
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            toolCallsCount: 0,
+            latencyMs,
+          });
+        }
+        await persistConversationTurn({
+          conversationId: conversation.conversationId,
+          requestId,
+          userContent: message,
+          assistantContent: reply,
+          products: [],
+          provider: env.AI_PROVIDER,
+          model: 'marketplace_guard',
+          latencyMs,
+          customerRefId: customerDoc?._id || null,
+        });
+        return {
+          conversationId: conversation.conversationId,
+          requestId,
+          message: { role: 'assistant', content: reply },
+          products: [],
+          orders: [],
+          provider: env.AI_PROVIDER,
+          model: 'marketplace_guard',
+          language: activeLanguage,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          toolCallsCount: 0,
+          latencyMs,
+        };
+      }
+
       const { provider, systemPrompt, temperature } = await this._getRuntimeConfig();
       activeProviderName = provider.name;
       activeModel = provider.defaultModel;

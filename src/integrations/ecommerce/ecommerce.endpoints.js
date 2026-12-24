@@ -30,6 +30,7 @@ export const ECOMMERCE_ENDPOINTS = Object.freeze({
   GET_MY_WISHLIST: "/wishlist",
   GET_MY_REFERRAL: "/referral/me",
   GET_REFERRAL_SETTINGS: "/referral/settings",
+  CHECKOUT_QUOTE: "/checkout/quote",
   CHECK_DELIVERY_AVAILABILITY: (pincode) =>
     `/delivery/delivery-charges/${encodeURIComponent(pincode)}`,
   CALCULATE_DELIVERY_CHARGES: (pincode) =>

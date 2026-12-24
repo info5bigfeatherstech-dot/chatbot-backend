@@ -7,6 +7,7 @@ import { CACHE_PREFIX } from "../../constants/index.js";
 import { ExternalServiceError, ForbiddenError, ValidationError } from "../../utils/errors.js";
 import { logger } from "../../utils/logger.js";
 import { policyService } from "./policy.service.js";
+import { lookupPostalPincode } from "../../services/pincode.service.js";
 
 function extractVariantStock(raw = {}) {
   if (typeof raw.stock === "number" || typeof raw.quantity === "number") {
@@ -111,6 +112,12 @@ function normalizeProduct(raw = {}) {
     slug,
     productUrl,
     url: productUrl,
+    shipping: raw.shipping
+      ? {
+          weight: raw.shipping.weight ?? null,
+          dimensions: raw.shipping.dimensions || null,
+        }
+      : null,
   };
 }
 
@@ -386,6 +393,73 @@ export class EcommerceService {
     this.client = client;
   }
 
+  async getCartShippingQuote(args = {}, authContext = {}, options = {}) {
+    let addressId = args.addressId || null;
+    if (!addressId) {
+      const addrRes = await this.getMyAddresses(authContext, options);
+      addressId = addrRes?.data?.defaultAddress?.id || addrRes?.data?.addresses?.[0]?.id || null;
+    }
+    if (!addressId && !args.pincode) {
+      return {
+        data: {
+          needsAddress: true,
+          message: "No saved delivery address found. Please add or provide a delivery address/pincode.",
+        },
+        cacheHit: false,
+      };
+    }
+    const fetchQuote = (paymentMethodHint) =>
+      this.client.request({
+        method: "POST",
+        url: ECOMMERCE_ENDPOINTS.CHECKOUT_QUOTE,
+        data: {
+          ...(addressId ? { addressId } : {}),
+          ...(args.pincode ? { pincode: args.pincode } : {}),
+          ...(paymentMethodHint ? { paymentMethodHint } : {}),
+        },
+        customerToken: authContext?.customerToken || null,
+        customerCookie: authContext?.customerCookie || null,
+        signal: options.signal,
+      });
+
+    if (args.paymentMethodHint) {
+      const raw = await fetchQuote(args.paymentMethodHint);
+      const quote = raw?.quote || raw?.data || raw || {};
+      return {
+        data: {
+          paymentMethodHint: args.paymentMethodHint,
+          deliveryCharges: quote.deliveryCharges ?? null,
+          gst: quote.taxAmount ?? quote.tax ?? quote.gst ?? quote.gstAmount ?? null,
+          subtotal: quote.subtotal ?? null,
+          total: quote.amountPayable ?? quote.total ?? null,
+          estimatedDays: quote.estimatedDays ? String(quote.estimatedDays) : null,
+          currency: "INR",
+        },
+        cacheHit: false,
+      };
+    }
+
+    const [onlineRaw, codRaw] = await Promise.all([
+      fetchQuote("ONLINE"),
+      fetchQuote("COD").catch(() => null),
+    ]);
+    const onlineQuote = onlineRaw?.quote || onlineRaw?.data || onlineRaw || {};
+    const codQuote = codRaw?.quote || codRaw?.data || codRaw || null;
+    return {
+      data: {
+        onlineDeliveryCharges: onlineQuote.deliveryCharges ?? null,
+        codOrPartialDeliveryCharges: codQuote?.deliveryCharges ?? null,
+        deliveryCharges: onlineQuote.deliveryCharges ?? null,
+        gst: onlineQuote.taxAmount ?? onlineQuote.tax ?? onlineQuote.gst ?? onlineQuote.gstAmount ?? null,
+        subtotal: onlineQuote.subtotal ?? null,
+        total: onlineQuote.amountPayable ?? onlineQuote.total ?? null,
+        estimatedDays: onlineQuote.estimatedDays ? String(onlineQuote.estimatedDays) : null,
+        currency: "INR",
+      },
+      cacheHit: false,
+    };
+  }
+
   async getMyCart(authContext = {}, options = {}) {
     const raw = await this.client.request({
       method: "GET",
@@ -399,11 +473,13 @@ export class EcommerceService {
     const items = rawItems.map((item) => {
       const product = item?.productId && typeof item.productId === "object" ? item.productId : item?.product || {};
       return {
+        productId: String(product?._id || product?.id || (typeof item?.productId === "string" ? item.productId : "") || "") || null,
         name: item?.name || item?.title || product?.name || product?.title || "Product",
         productCode: item?.productCode || product?.productCode || item?.sku || null,
         quantity: Number(item?.quantity ?? 1),
         price: item?.price ?? item?.unitPrice ?? item?.finalPrice ?? product?.price ?? null,
         total: item?.total ?? item?.subtotal ?? null,
+        shipping: product?.shipping || null,
       };
     });
     return {
@@ -851,6 +927,7 @@ export class EcommerceService {
       slug: p.slug,
       productUrl: p.productUrl,
       url: p.url,
+      shipping: p.shipping || null,
     }));
 
     const result = {
@@ -1288,15 +1365,18 @@ export class EcommerceService {
   }
 
   async checkDeliveryAvailability({ pincode }, authContext = {}, options = {}) {
-    const raw = await this.client.request({
-      method: "GET",
-      url: ECOMMERCE_ENDPOINTS.CHECK_DELIVERY_AVAILABILITY(pincode),
-      customerToken: authContext?.customerToken,
-      customerCookie: authContext?.customerCookie,
-      timeoutMs: options.timeoutMs,
-      signal: options.signal,
-      requestId: options.requestId,
-    });
+    const [raw, postalLocation] = await Promise.all([
+      this.client.request({
+        method: "GET",
+        url: ECOMMERCE_ENDPOINTS.CHECK_DELIVERY_AVAILABILITY(pincode),
+        customerToken: authContext?.customerToken,
+        customerCookie: authContext?.customerCookie,
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        requestId: options.requestId,
+      }),
+      lookupPostalPincode(pincode, { signal: options.signal }),
+    ]);
 
     if (!raw || typeof raw !== "object" || typeof raw.isServiceable !== "boolean") {
       throw new ExternalServiceError(
@@ -1317,6 +1397,7 @@ export class EcommerceService {
         message: isServiceable
           ? `Delivery is available at pincode ${pincode}.`
           : `Delivery is currently not available at pincode ${pincode}.`,
+        postalLocation,
       },
       cacheHit: false,
     };

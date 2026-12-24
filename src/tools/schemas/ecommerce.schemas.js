@@ -245,6 +245,19 @@ export const TOOL_JSON_SCHEMAS = {
     },
     required: ['pincode'],
   },
+  getCartShippingQuote: {
+    type: 'object',
+    properties: {
+      addressId: { type: 'string', description: 'Optional saved address ID. If omitted, uses default saved address.' },
+      pincode: { type: 'string', description: 'Optional 6-digit destination pincode.' },
+      paymentMethodHint: {
+        type: 'string',
+        enum: ['ONLINE', 'COD', 'PARTIAL'],
+        description: 'Optional payment method hint (ONLINE, COD, or PARTIAL). If omitted, quotes both ONLINE and COD/PARTIAL.',
+      },
+    },
+    required: [],
+  },
   updateMyAddress: {
     type: 'object',
     properties: {
@@ -266,6 +279,12 @@ export const TOOL_JSON_SCHEMAS = {
     required: ['addressId', 'confirmed'],
   },
 };
+
+export const getCartShippingQuoteSchema = z.object({
+  addressId: z.string().trim().optional(),
+  pincode: z.string().trim().regex(/^\d{6}$/, 'Pincode must be a 6-digit number').optional(),
+  paymentMethodHint: z.enum(['ONLINE', 'COD', 'PARTIAL']).optional(),
+});
 
 export const updateMyAddressSchema = z.object({
   addressId: z.string().trim().min(1, 'Address ID is required'),
