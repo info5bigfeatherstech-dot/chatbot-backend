@@ -52,7 +52,7 @@ export const trackShipmentSchema = z.object({
 });
 
 export const getAvailableCouponsSchema = z.object({
-  category: z.string().trim().max(100).optional(),
+  category: z.string().trim().max(100).nullish(),
 });
 
 export const getMyProfileSchema = z.object({});
@@ -215,7 +215,7 @@ export const TOOL_JSON_SCHEMAS = {
   getAvailableCoupons: {
     type: 'object',
     properties: {
-      category: { type: 'string', description: 'Optional category for coupon filtering' },
+      category: { type: ['string', 'null'], description: 'Optional category for coupon filtering' },
     },
     required: [],
   },

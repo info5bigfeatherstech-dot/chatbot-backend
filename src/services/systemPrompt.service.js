@@ -119,8 +119,8 @@ export async function updateSystemPrompt({ content, admin = {}, isReset = false 
   if (!trimmed || trimmed.length < 10) {
     throw new ValidationError('System prompt must be at least 10 characters');
   }
-  if (trimmed.length > 8000) {
-    throw new ValidationError('System prompt cannot exceed 8000 characters');
+  if (trimmed.length > 16000) {
+    throw new ValidationError('System prompt cannot exceed 16000 characters');
   }
 
   const latest = await SystemPrompt.findOne({ key: PROMPT_KEY })

@@ -420,14 +420,22 @@ export async function getAIProviderConfig() {
   const activeProvider = map.get("ai.provider") || env.AI_PROVIDER;
   const activeModel =
     map.get("ai.model") ||
-    (activeProvider === "openai" ? env.OPENAI_MODEL : env.OLLAMA_MODEL);
+    (activeProvider === "gemini"
+      ? env.GEMINI_MODEL
+      : activeProvider === "groq"
+        ? env.GROQ_MODEL
+        : activeProvider === "openai"
+          ? env.OPENAI_MODEL
+          : env.OLLAMA_MODEL);
 
   return {
     provider: activeProvider,
     model: activeModel,
     temperature: map.get("ai.temperature") ?? 0.4,
     systemPrompt: map.get("ai.systemPrompt") || null,
-    supportedProviders: ["ollama", "openai"],
+    supportedProviders: ["gemini", "groq", "ollama", "openai"],
+    geminiConfigured: Boolean(env.GEMINI_API_KEY && env.GEMINI_MODEL),
+    groqConfigured: Boolean(env.GROQ_API_KEY && env.GROQ_MODEL),
     openaiConfigured: Boolean(env.OPENAI_API_KEY && env.OPENAI_MODEL),
   };
 }

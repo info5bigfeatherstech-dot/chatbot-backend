@@ -26,13 +26,37 @@ const envSchema = z
     CHATBOT_DASHBOARD_URL: z.string().url().default("http://localhost:5174"),
 
     // AI Provider
-    AI_PROVIDER: z.enum(["ollama", "openai"]).default("ollama"),
+    AI_PROVIDER: z.enum(["gemini", "groq", "ollama", "openai"]).default("gemini"),
     AI_MAX_CONCURRENT_REQUESTS: z.coerce
       .number()
       .int()
       .min(1)
       .max(100)
       .default(10),
+
+    // Google Gemini
+    GEMINI_API_KEY: z.string().optional().default(""),
+    GEMINI_MODEL: z.string().min(1).default("gemini-3.5-flash"),
+    GEMINI_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .max(300000)
+      .default(60000),
+
+    // Groq
+    GROQ_API_KEY: z.string().optional().default(""),
+    GROQ_BASE_URL: z
+      .string()
+      .url()
+      .default("https://api.groq.com/openai/v1"),
+    GROQ_MODEL: z.string().min(1).default("openai/gpt-oss-120b"),
+    GROQ_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .max(300000)
+      .default(60000),
 
     // Ollama
     OLLAMA_BASE_URL: z.string().url().default("http://127.0.0.1:11434"),
@@ -162,6 +186,41 @@ const envSchema = z
       .default("info"),
   })
   .superRefine((data, ctx) => {
+    if (data.AI_PROVIDER === "gemini") {
+      if (!data.GEMINI_API_KEY || data.GEMINI_API_KEY.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["GEMINI_API_KEY"],
+          message: "GEMINI_API_KEY is required when AI_PROVIDER=gemini",
+        });
+      }
+      if (!data.GEMINI_MODEL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["GEMINI_MODEL"],
+          message: "GEMINI_MODEL is required when AI_PROVIDER=gemini",
+        });
+      }
+    }
+
+    if (data.AI_PROVIDER === "groq") {
+      if (!data.GROQ_API_KEY || data.GROQ_API_KEY.trim() === "") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["GROQ_API_KEY"],
+          message: "GROQ_API_KEY is required when AI_PROVIDER=groq",
+        });
+      }
+      if (!data.GROQ_BASE_URL || !data.GROQ_MODEL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["GROQ_BASE_URL"],
+          message:
+            "GROQ_BASE_URL and GROQ_MODEL are required when AI_PROVIDER=groq",
+        });
+      }
+    }
+
     if (data.AI_PROVIDER === "openai") {
       if (!data.OPENAI_API_KEY || data.OPENAI_API_KEY.trim() === "") {
         ctx.addIssue({

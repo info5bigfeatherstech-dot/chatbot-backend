@@ -194,6 +194,30 @@ function collectProductsFromToolResult(toolName, result, productMap) {
   } else if (toolName === 'getProductDetails' && result.data.id) {
     const key = result.data.id || result.data.slug || result.data.name;
     if (key && !productMap.has(key)) productMap.set(key, result.data);
+  } else if (toolName === 'getMyWishlist' || toolName === 'getMyCart') {
+    const items = Array.isArray(result.data.items)
+      ? result.data.items
+      : Array.isArray(result.data.products)
+        ? result.data.products
+        : [];
+    for (const item of items) {
+      const raw = item?.product && typeof item.product === 'object' ? item.product : item;
+      const key = raw?.id || raw?._id || raw?.slug || raw?.name;
+      if (key && !productMap.has(key)) {
+        const resolvedImage =
+          raw?.imageUrl ||
+          raw?.image ||
+          raw?.thumbnail ||
+          (Array.isArray(raw?.images) ? raw.images[0] : null) ||
+          item?.imageUrl ||
+          item?.image ||
+          null;
+        productMap.set(key, {
+          ...raw,
+          ...(resolvedImage ? { imageUrl: resolvedImage, image: raw?.image || resolvedImage } : {}),
+        });
+      }
+    }
   }
 }
 
@@ -310,7 +334,10 @@ export class ChatService {
       }).lean();
 
       for (const s of settings) {
-        if (s.key === 'ai.provider' && (s.value === 'ollama' || s.value === 'openai')) {
+        if (
+          s.key === 'ai.provider' &&
+          (s.value === 'gemini' || s.value === 'groq' || s.value === 'ollama' || s.value === 'openai')
+        ) {
           providerName = s.value;
         } else if (s.key === 'ai.model' && typeof s.value === 'string' && s.value.trim()) {
           modelOverride = s.value.trim();
@@ -765,7 +792,7 @@ export class ChatService {
     const release = this.limiter.acquire();
     let activeConversationId = conversationId;
     let activeProviderName = env.AI_PROVIDER;
-    let activeModel = env.OLLAMA_MODEL;
+    let activeModel = env.GEMINI_MODEL;
     let activeLanguage = language || SUPPORTED_LANGUAGES.EN;
 
     try {

@@ -1,4 +1,6 @@
 import { env } from '../config/env.js';
+import { GeminiProvider } from './GeminiProvider.js';
+import { GroqProvider } from './GroqProvider.js';
 import { OllamaProvider } from './OllamaProvider.js';
 import { OpenAIProvider } from './OpenAIProvider.js';
 import { ValidationError } from '../utils/errors.js';
@@ -10,6 +12,23 @@ export function createAIProvider(providerName = env.AI_PROVIDER, overrides = {})
   const normalized = (providerName || '').toLowerCase().trim();
 
   switch (normalized) {
+    case 'gemini':
+      return new GeminiProvider({
+        apiKey: overrides.apiKey ?? env.GEMINI_API_KEY,
+        model: overrides.model || env.GEMINI_MODEL,
+        timeoutMs: overrides.timeoutMs || env.GEMINI_TIMEOUT_MS,
+        client: overrides.client,
+      });
+
+    case 'groq':
+      return new GroqProvider({
+        apiKey: overrides.apiKey ?? env.GROQ_API_KEY,
+        baseUrl: overrides.baseUrl || env.GROQ_BASE_URL,
+        model: overrides.model || env.GROQ_MODEL,
+        timeoutMs: overrides.timeoutMs || env.GROQ_TIMEOUT_MS,
+        client: overrides.client,
+      });
+
     case 'ollama':
       return new OllamaProvider({
         baseUrl: overrides.baseUrl || env.OLLAMA_BASE_URL,

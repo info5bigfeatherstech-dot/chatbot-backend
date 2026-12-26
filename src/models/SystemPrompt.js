@@ -11,7 +11,7 @@ const systemPromptSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
-      maxlength: 8000,
+      maxlength: 16000,
     },
     version: {
       type: Number,

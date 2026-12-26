@@ -33,7 +33,7 @@ export const updateToolConfigSchema = z.object({
 });
 
 export const updateAIProviderSchema = z.object({
-  provider: z.enum(['ollama', 'openai']).optional(),
+  provider: z.enum(['gemini', 'groq', 'ollama', 'openai']).optional(),
   model: z.string().trim().min(1).max(120).optional(),
   temperature: z.coerce.number().min(0).max(2).optional(),
   systemPrompt: z.string().trim().min(10).max(4000).optional(),

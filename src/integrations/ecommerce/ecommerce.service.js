@@ -193,6 +193,14 @@ function normalizeOrder(raw = {}) {
     paidAmount: raw.paidAmount ?? raw.payment?.paidAmount ?? null,
     balanceDue: raw.balanceDue ?? raw.dueAmount ?? raw.remainingAmount ?? raw.payment?.dueAmount ?? null,
     currency: raw.currency || "INR",
+    deliveryCharges: raw.deliveryCharges ?? raw.shippingCost ?? raw.shipping?.cost ?? null,
+    estimatedDeliveryDays:
+      raw.estimatedDeliveryDays ??
+      raw.estimatedDays ??
+      raw.deliveryDays ??
+      raw.shipping?.estimatedDays ??
+      raw.delivery?.estimatedDays ??
+      null,
     createdAt: raw.createdAt || null,
     orderUrl: "/account/orders",
     profileUrl: "/account/profile",
@@ -432,7 +440,8 @@ export class EcommerceService {
           gst: quote.taxAmount ?? quote.tax ?? quote.gst ?? quote.gstAmount ?? null,
           subtotal: quote.subtotal ?? null,
           total: quote.amountPayable ?? quote.total ?? null,
-          estimatedDays: quote.estimatedDays ? String(quote.estimatedDays) : null,
+          estimatedDays: (quote.estimatedDays ?? quote.deliveryEstimate) ? String(quote.estimatedDays ?? quote.deliveryEstimate) : null,
+          deliveryEstimate: quote.deliveryEstimate ?? null,
           currency: "INR",
         },
         cacheHit: false,
@@ -453,7 +462,8 @@ export class EcommerceService {
         gst: onlineQuote.taxAmount ?? onlineQuote.tax ?? onlineQuote.gst ?? onlineQuote.gstAmount ?? null,
         subtotal: onlineQuote.subtotal ?? null,
         total: onlineQuote.amountPayable ?? onlineQuote.total ?? null,
-        estimatedDays: onlineQuote.estimatedDays ? String(onlineQuote.estimatedDays) : null,
+        estimatedDays: (onlineQuote.estimatedDays ?? onlineQuote.deliveryEstimate) ? String(onlineQuote.estimatedDays ?? onlineQuote.deliveryEstimate) : null,
+        deliveryEstimate: onlineQuote.deliveryEstimate ?? null,
         currency: "INR",
       },
       cacheHit: false,
@@ -472,13 +482,40 @@ export class EcommerceService {
     const rawItems = Array.isArray(cart.items) ? cart.items : Array.isArray(cart) ? cart : [];
     const items = rawItems.map((item) => {
       const product = item?.productId && typeof item.productId === "object" ? item.productId : item?.product || {};
+      const resolvedImage =
+        item?.imageUrl ||
+        item?.image?.url ||
+        item?.image ||
+        item?.variant?.image ||
+        item?.selectedVariant?.image ||
+        product?.imageUrl ||
+        product?.mainImage?.url ||
+        product?.mainImage ||
+        product?.image?.url ||
+        product?.image ||
+        product?.thumbnail ||
+        (Array.isArray(product?.images) ? (product.images[0]?.url || product.images[0]) : null) ||
+        (Array.isArray(product?.variants)
+          ? (product.variants[0]?.images?.[0]?.url || product.variants[0]?.images?.[0] || product.variants[0]?.image)
+          : null) ||
+        null;
+      const rawPrice = item?.price ?? item?.unitPrice ?? item?.finalPrice ?? product?.price ?? null;
+      const resolvedPrice =
+        rawPrice && typeof rawPrice === "object"
+          ? (rawPrice.current ?? rawPrice.promo ?? rawPrice.sale ?? rawPrice.finalPrice ?? rawPrice.base ?? null)
+          : rawPrice;
       return {
+        id: String(product?._id || product?.id || (typeof item?.productId === "string" ? item.productId : "") || "") || null,
         productId: String(product?._id || product?.id || (typeof item?.productId === "string" ? item.productId : "") || "") || null,
+        slug: item?.slug || product?.slug || null,
         name: item?.name || item?.title || product?.name || product?.title || "Product",
         productCode: item?.productCode || product?.productCode || item?.sku || null,
         quantity: Number(item?.quantity ?? 1),
-        price: item?.price ?? item?.unitPrice ?? item?.finalPrice ?? product?.price ?? null,
+        price: resolvedPrice,
         total: item?.total ?? item?.subtotal ?? null,
+        imageUrl: resolvedImage,
+        image: resolvedImage,
+        inStock: product?.inStock ?? (typeof product?.stock === "number" ? product.stock > 0 : true),
         shipping: product?.shipping || null,
       };
     });
